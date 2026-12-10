@@ -48,7 +48,9 @@ jobs:
   assemble:
     name: 릴리스 파일 모으기
     needs: [plan, ci]
-    if: needs.plan.outputs.release == 'true'
+    # ci.yml에는 PR에서만 실행하는 작업이 있어서 여기서는 건너뛴다. 건너뛴 작업 때문에 이 작업까지 건너뛰지 않도록,
+    # 실패하거나 취소된 작업이 없다는 조건을 직접 적는다.
+    if: ${{ !failure() && !cancelled() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.plan.outputs.version }}
