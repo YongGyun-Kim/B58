@@ -1,0 +1,103 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { EngineError, isRecord, isStringArray } from "./errors.ts";
+
+export type CheckDefinition = {
+  id: string;
+  title: string;
+  command: string[];
+};
+
+export type StageDefinition = {
+  id: string;
+  title: string;
+  checks: string[];
+  instruction: string;
+};
+
+const CORE_DIR = fileURLToPath(new URL("..", import.meta.url));
+const CHECKS_DIR = join(CORE_DIR, "checks");
+const STAGES_DIR = join(CORE_DIR, "stages");
+const FRONTMATTER = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
+
+function invalid(file: string, problem: string): EngineError {
+  return new EngineError(
+    "definition-invalid",
+    `${file}: ${problem}`,
+    "엔진의 정의 파일을 고친다.",
+  );
+}
+
+function listFiles(dir: string, extension: string): string[] {
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(extension))
+    .sort();
+}
+
+export function loadChecks(): Map<string, CheckDefinition> {
+  const checks = new Map<string, CheckDefinition>();
+  for (const name of listFiles(CHECKS_DIR, ".json")) {
+    const file = join(CHECKS_DIR, name);
+    let data: unknown;
+    try {
+      data = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      throw invalid(file, "JSON으로 읽을 수 없다.");
+    }
+    if (!isRecord(data)) throw invalid(file, "객체가 아니다.");
+    const { id, title, command } = data;
+    if (id !== name.slice(0, -".json".length)) {
+      throw invalid(file, "id가 파일 이름과 다르다.");
+    }
+    if (typeof title !== "string" || title === "") {
+      throw invalid(file, "title이 없다.");
+    }
+    if (!isStringArray(command) || command.length === 0) {
+      throw invalid(file, "command가 문자열 배열이 아니거나 비어 있다.");
+    }
+    checks.set(id, { id, title, command });
+  }
+  return checks;
+}
+
+export function loadStages(
+  checks: Map<string, CheckDefinition>,
+): StageDefinition[] {
+  const stages: StageDefinition[] = [];
+  for (const name of listFiles(STAGES_DIR, ".md")) {
+    const file = join(STAGES_DIR, name);
+    const match = FRONTMATTER.exec(readFileSync(file, "utf8"));
+    if (!match) throw invalid(file, "머리말이 없다.");
+    let data: unknown;
+    try {
+      data = Bun.YAML.parse(match[1] ?? "");
+    } catch {
+      throw invalid(file, "머리말을 YAML로 읽을 수 없다.");
+    }
+    if (!isRecord(data)) throw invalid(file, "머리말이 객체가 아니다.");
+    const { id, title } = data;
+    const stageChecks = data.checks;
+    const instruction = (match[2] ?? "").trim();
+    if (id !== name.slice(0, -".md".length)) {
+      throw invalid(file, "id가 파일 이름과 다르다.");
+    }
+    if (typeof title !== "string" || title === "") {
+      throw invalid(file, "title이 없다.");
+    }
+    if (!isStringArray(stageChecks) || stageChecks.length === 0) {
+      throw invalid(
+        file,
+        "checks가 비어 있다. 검사 없이 끝나는 단계는 둘 수 없다.",
+      );
+    }
+    const unknown = stageChecks.find((check) => !checks.has(check));
+    if (unknown !== undefined) {
+      throw invalid(file, `정의되지 않은 검사 ${unknown}을 쓴다.`);
+    }
+    if (instruction === "") throw invalid(file, "지시문이 비어 있다.");
+    stages.push({ id, title, checks: stageChecks, instruction });
+  }
+  if (stages.length === 0) throw invalid(STAGES_DIR, "단계 정의가 없다.");
+  return stages;
+}

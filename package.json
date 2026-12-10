@@ -1,0 +1,23 @@
+{
+  "name": "b58",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "제품 개발 워크플로우 엔진. 단계를 지시하고, 완료를 증거로 판정하고, 상태를 파일에 저장한다.",
+  "bin": {
+    "b58": "core/engine/cli.ts"
+  },
+  "scripts": {
+    "b58": "bun core/engine/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "verify": "bun run typecheck && bun run test && bun run format:check"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "prettier": "3.10.2",
+    "typescript": "7.0.2"
+  }
+}

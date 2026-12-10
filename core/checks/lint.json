@@ -1,0 +1,5 @@
+{
+  "id": "lint",
+  "title": "lint",
+  "command": ["node", "tools/lint.mjs", "--json"]
+}
