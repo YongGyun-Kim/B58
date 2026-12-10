@@ -1,0 +1,30 @@
+{
+  "name": "agent-guardrails-starter",
+  "version": "0.2.0",
+  "private": true,
+  "description": "React와 Node 프로젝트에서 코딩 에이전트를 믿을 수 있게 만드는 lint 규칙, 앱 검증 CLI, 기능 지도 스타터 킷",
+  "scripts": {
+    "lint": "node tools/lint.mjs",
+    "lint:baseline": "node tools/lint.mjs --update-baseline",
+    "test:rules": "node --test \"eslint/plugin-agent/tests/*.test.mjs\"",
+    "test:hooks": "node --experimental-strip-types --no-warnings --test templates/tests/lib-hooks.test.ts",
+    "typecheck:templates": "tsc -p tsconfig.templates.json",
+    "app": "node tools/agent-app/cli.mjs",
+    "features:check": "node tools/feature-map-check.mjs",
+    "demo": "node examples/demo-app/server.mjs",
+    "verify": "npm run test:rules && npm run test:hooks && npm run typecheck:templates && npm run lint && npm run features:check"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "jsdom": "^31.1.0",
+    "playwright": "^1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0"
+  }
+}

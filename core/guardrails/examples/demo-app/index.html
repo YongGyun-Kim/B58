@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>데모 앱</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 16px;color:#06222e}
+button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid #06222e;background:#fff;cursor:pointer}
+input{font:inherit;padding:8px;border:1px solid #9fc9d7;border-radius:6px}
+section{margin:24px 0;padding:16px;border:1px solid #9fc9d7;border-radius:10px}
+</style>
+</head>
+<body>
+<h1>데모 앱</h1>
+<section aria-labelledby="signup-title">
+<h2 id="signup-title">가입</h2>
+<form id="signup">
+<label for="email">이메일</label>
+<input id="email" name="email" type="email" required>
+<button type="submit">가입</button>
+</form>
+<p id="signup-result" role="status"></p>
+</section>
+<section aria-labelledby="stats-title">
+<h2 id="stats-title">통계</h2>
+<button id="stats" type="button">통계 보기</button>
+<p id="stats-result" role="status"></p>
+</section>
+<button id="open-settings" type="button">설정 열기</button>
+<dialog id="settings" aria-labelledby="settings-title">
+<h2 id="settings-title">설정</h2>
+<label><input type="checkbox" id="notify"> 알림 받기</label>
+<p><button type="button" id="close-settings">닫기</button></p>
+</dialog>
+<script>
+const api = "http://localhost:3000";
+document.getElementById("signup").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const email = document.getElementById("email").value;
+  const response = await fetch(`${api}/api/users`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }) });
+  const body = await response.json();
+  document.getElementById("signup-result").textContent = response.ok ? `가입 완료: ${body.email}` : `가입 실패: ${body.error}`;
+});
+document.getElementById("stats").addEventListener("click", async () => {
+  const response = await fetch(`${api}/api/stats`);
+  if (!response.ok) {
+    console.error("stats request failed", response.status);
+    document.getElementById("stats-result").textContent = "통계를 불러오지 못했다";
+    return;
+  }
+});
+document.getElementById("open-settings").addEventListener("click", () => document.getElementById("settings").showModal());
+document.getElementById("close-settings").addEventListener("click", () => document.getElementById("settings").close());
+</script>
+</body>
+</html>
