@@ -135,15 +135,14 @@ test("check는 규칙을 정한 뒤의 커밋 제목만 검사한다", () => {
   commit("feat: 새 명령");
   expect(script("check")).toEqual({
     code: 0,
-    json: { ok: true, checked: 1, invalid: [], next: null },
+    json: { ok: true, checked: 1, problems: [], next: null },
   });
 
   commit("새 명령 하나 더");
   const failed = script("check");
   expect(failed.code).toBe(1);
-  expect(
-    failed.json.invalid.map((item: { title: string }) => item.title),
-  ).toEqual(["새 명령 하나 더"]);
+  expect(failed.json.problems).toHaveLength(1);
+  expect(failed.json.problems[0]).toContain("새 명령 하나 더");
   expect(failed.json.next).toContain("<종류>: <내용>");
 });
 
@@ -156,4 +155,17 @@ test("check --base는 기준 브랜치에 없는 커밋만 검사한다", () => 
 
   expect(result.code).toBe(0);
   expect(result.json.checked).toBe(1);
+});
+
+test("check --title은 PR 제목의 형식과 올리는 자리를 검사한다", () => {
+  git(AFTER_RULE, "switch", "--quiet", "--create", "work");
+  commit("fix: 깨진 기록 처리");
+  commit("feat: 새 명령");
+  const check = (title: string) =>
+    script("check", "--base", "main", "--title", title);
+
+  expect(check("feat: 새 명령과 수정").code).toBe(0);
+  expect(check("feat!: 새 명령과 수정").code).toBe(0);
+  expect(check("새 명령과 수정").json.problems[0]).toContain("PR 제목의 형식");
+  expect(check("fix: 새 명령과 수정").json.problems[0]).toContain("낮은 자리");
 });

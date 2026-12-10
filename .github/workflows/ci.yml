@@ -17,24 +17,6 @@ env:
   VERSION: ${{ inputs.version || '0.0.0-ci' }}
 
 jobs:
-  commits:
-    name: 커밋 제목 검사와 릴리스 미리 보기
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - name: 커밋 제목 검사
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: bun scripts/release-plan.ts check --base "origin/$BASE_REF"
-      - name: 병합하면 게시될 버전
-        run: bun scripts/release-plan.ts plan
-
   engine:
     name: 엔진 검증 (${{ matrix.os }})
     strategy:

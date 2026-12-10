@@ -66,6 +66,9 @@ export function planRelease(current: string | null, titles: string[]) {
   return { release: next !== null, level, current, next };
 }
 
+const USAGE = `bun scripts/release-plan.ts plan [--version <버전>]
+bun scripts/release-plan.ts check [--base <기준 브랜치>] [--title <PR 제목>]`;
+
 function fail(message: string): never {
   console.error(message);
   process.exit(2);
@@ -138,38 +141,46 @@ function plan(requested: string | undefined): void {
   console.log(JSON.stringify({ ...result, commits: titles }, null, 2));
 }
 
-function check(base: string | undefined): void {
+function check(base: string | undefined, prTitle: string | undefined): void {
   const commits =
     base === undefined
       ? sinceLastRelease().commits
       : commitsIn(["HEAD", `^${base}`]);
   const since = Date.parse(TITLE_RULE_SINCE);
   const checked = commits.filter((commit) => Date.parse(commit.date) >= since);
-  const invalid = checked
+  const problems = checked
     .filter((commit) => levelOfTitle(commit.title) === null)
-    .map(({ sha, title }) => ({ sha: sha.slice(0, 7), title }));
-  const ok = invalid.length === 0;
+    .map(
+      (commit) =>
+        `커밋 제목의 형식이 틀렸다: ${commit.sha.slice(0, 7)} ${commit.title}`,
+    );
+  if (prTitle !== undefined) {
+    const rank = (title: string) =>
+      LEVELS.indexOf(levelOfTitle(title) ?? "none");
+    const highest = Math.max(0, ...checked.map((commit) => rank(commit.title)));
+    if (levelOfTitle(prTitle) === null) {
+      problems.push(`PR 제목의 형식이 틀렸다: ${prTitle}`);
+    } else if (rank(prTitle) < highest) {
+      problems.push(
+        `PR 제목의 종류가 커밋의 종류보다 낮은 자리를 올린다. 스쿼시 병합하면 PR 제목이 커밋 제목이 되어 버전이 덜 올라간다. PR 제목: ${prTitle}`,
+      );
+    }
+  }
+  const ok = problems.length === 0;
   console.log(
     JSON.stringify(
       {
         ok,
         checked: checked.length,
-        invalid,
-        next: ok ? null : `형식이 틀린 커밋의 제목을 고친다. ${TITLE_RULE}`,
+        problems,
+        next: ok ? null : `제목을 고친다. ${TITLE_RULE}`,
       },
       null,
       2,
     ),
   );
   if (!ok) {
-    report(
-      [
-        "형식이 틀린 커밋 제목이 있다.",
-        ...invalid.map((commit) => `- ${commit.sha} ${commit.title}`),
-        TITLE_RULE,
-      ],
-      {},
-    );
+    report([...problems.map((problem) => `- ${problem}`), TITLE_RULE], {});
     process.exit(1);
   }
 }
@@ -177,19 +188,20 @@ function check(base: string | undefined): void {
 if (import.meta.main) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { version: { type: "string" }, base: { type: "string" } },
+    options: {
+      version: { type: "string" },
+      base: { type: "string" },
+      title: { type: "string" },
+    },
   });
   const [command, ...rest] = positionals;
-  if (rest.length === 0 && command === "plan" && values.base === undefined) {
-    plan(values.version);
-  } else if (
-    rest.length === 0 &&
-    command === "check" &&
-    values.version === undefined
-  ) {
-    check(values.base);
+  const { version, base, title } = values;
+  if (rest.length > 0) fail(USAGE);
+  if (command === "plan" && base === undefined && title === undefined) {
+    plan(version);
+  } else if (command === "check" && version === undefined) {
+    check(base, title);
   } else {
-    fail(`bun scripts/release-plan.ts plan [--version <버전>]
-bun scripts/release-plan.ts check [--base <기준 브랜치>]`);
+    fail(USAGE);
   }
 }
