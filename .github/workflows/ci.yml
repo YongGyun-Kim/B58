@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      version:
+        description: 실행 파일에 넣을 버전. 릴리스 워크플로가 계산한 버전을 넘긴다.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version || '0.0.0-ci' }}
+
+jobs:
+  engine:
+    name: 엔진 검증
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run verify
+
+  guardrails:
+    name: 가드레일 킷 검증
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core/guardrails
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run verify
+
+  package:
+    # macOS용 실행 파일도 Linux 러너에서 만든다. macOS 러너는 배정이 실패할 때가 있어서 릴리스가 기다리지 않게 한다.
+    name: 실행 파일 빌드 (${{ matrix.targets }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            native: linux-x64
+            targets: linux-x64 darwin-arm64 darwin-x64
+          - os: ubuntu-24.04-arm
+            native: linux-arm64
+            targets: linux-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: 실행 파일 빌드
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: bun scripts/package.ts build --version "$VERSION" --out dist $TARGETS
+      - name: 이 러너용 실행 파일을 실행해서 확인
+        env:
+          NATIVE: ${{ matrix.native }}
+        run: |
+          gunzip -c "dist/b58-$NATIVE.gz" > "$RUNNER_TEMP/b58"
+          chmod 755 "$RUNNER_TEMP/b58"
+          test "$("$RUNNER_TEMP/b58" --version)" = "${VERSION#v}"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/b58" start smoke --title "릴리스 확인" > /dev/null
+          "$RUNNER_TEMP/b58" status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.native }}
+          path: dist/b58-*.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    # PR에서만 실행한다. 릴리스는 이 작업을 기다리지 않는다.
+    name: macOS 확인
+    if: github.event_name == 'pull_request'
+    needs: package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run verify
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-linux-x64
+          path: dist
+      - name: Linux 러너에서 만든 macOS용 실행 파일을 실행해서 확인
+        run: |
+          gunzip -c dist/b58-darwin-arm64.gz > "$RUNNER_TEMP/b58"
+          chmod 755 "$RUNNER_TEMP/b58"
+          codesign --verify --strict "$RUNNER_TEMP/b58"
+          test "$("$RUNNER_TEMP/b58" --version)" = "${VERSION#v}"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/b58" start smoke --title "릴리스 확인" > /dev/null
+          "$RUNNER_TEMP/b58" status
