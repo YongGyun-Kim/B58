@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      version:
+        description: 실행 파일에 넣을 버전. 릴리스 워크플로가 태그 이름을 넘긴다.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version || '0.0.0-ci' }}
+
+jobs:
+  engine:
+    name: 엔진 검증 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run verify
+
+  guardrails:
+    name: 가드레일 킷 검증
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core/guardrails
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run verify
+
+  package:
+    name: 실행 파일 빌드 (${{ matrix.native }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            native: linux-x64
+            targets: linux-x64
+          - os: ubuntu-24.04-arm
+            native: linux-arm64
+            targets: linux-arm64
+          - os: macos-latest
+            native: darwin-arm64
+            targets: darwin-arm64 darwin-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: 실행 파일 빌드
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: bun scripts/package.ts build --version "$VERSION" --out dist $TARGETS
+      - name: 이 러너용 실행 파일을 실행해서 확인
+        env:
+          NATIVE: ${{ matrix.native }}
+        run: |
+          gunzip -c "dist/b58-$NATIVE.gz" > "$RUNNER_TEMP/b58"
+          chmod 755 "$RUNNER_TEMP/b58"
+          test "$("$RUNNER_TEMP/b58" --version)" = "${VERSION#v}"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/b58" start smoke --title "릴리스 확인" > /dev/null
+          "$RUNNER_TEMP/b58" status
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.native }}
+          path: dist/b58-*.gz
+          if-no-files-found: error
+          retention-days: 7
