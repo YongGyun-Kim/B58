@@ -1,6 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 
 export type CheckDefinition = {
@@ -16,7 +15,10 @@ export type StageDefinition = {
   instruction: string;
 };
 
-const CORE_DIR = fileURLToPath(new URL("..", import.meta.url));
+const EMBEDDED_IN_EXECUTABLE = existsSync(join(import.meta.dir, "stages"));
+const CORE_DIR = EMBEDDED_IN_EXECUTABLE
+  ? import.meta.dir
+  : dirname(import.meta.dir);
 const CHECKS_DIR = join(CORE_DIR, "checks");
 const STAGES_DIR = join(CORE_DIR, "stages");
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
@@ -93,7 +95,7 @@ export function loadStages(
     }
     const unknown = stageChecks.find((check) => !checks.has(check));
     if (unknown !== undefined) {
-      throw invalid(file, `정의되지 않은 검사 ${unknown}을 쓴다.`);
+      throw invalid(file, `정의되지 않은 검사를 쓴다: ${unknown}`);
     }
     if (instruction === "") throw invalid(file, "지시문이 비어 있다.");
     stages.push({ id, title, checks: stageChecks, instruction });

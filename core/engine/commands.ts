@@ -1,4 +1,3 @@
-import pkg from "../../package.json";
 import { readCommandOverrides, runCheck, summarizeOutput } from "./checks.ts";
 import {
   loadChecks,
@@ -17,6 +16,7 @@ import {
   type CheckRecord,
   type WorkState,
 } from "./record.ts";
+import { VERSION } from "./version.ts";
 
 const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
@@ -113,7 +113,7 @@ export function start(
   if (workExists(root, work)) {
     throw new EngineError(
       "work-exists",
-      `작업 ${work}이 이미 있다.`,
+      `같은 ID의 작업이 이미 있다: ${work}`,
       "다른 작업 ID를 쓰거나 b58 next --work 로 그 작업을 이어서 한다.",
     );
   }
@@ -125,7 +125,7 @@ export function start(
     work,
     title: title.trim(),
     stages,
-    engine: pkg.version,
+    engine: VERSION,
   });
   return next(root, work);
 }
@@ -135,7 +135,7 @@ export function report(root: string, work: string | undefined) {
   if (state.current === null) {
     throw new EngineError(
       "work-completed",
-      `작업 ${state.id}은 이미 끝났다.`,
+      `이미 끝난 작업이다: ${state.id}`,
       "b58 status로 상태를 확인한다.",
     );
   }

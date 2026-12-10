@@ -2,4 +2,5 @@ docs/
 experiments/
 ref/
 core/guardrails/
+dist/
 bun.lock

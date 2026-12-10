@@ -44,7 +44,7 @@ export function readCommandOverrides(
   if (data.checks === undefined) return overrides;
   if (!isRecord(data.checks)) throw invalid("checks가 객체가 아니다.");
   for (const [id, value] of Object.entries(data.checks)) {
-    if (!checks.has(id)) throw invalid(`정의되지 않은 검사 ${id}이 있다.`);
+    if (!checks.has(id)) throw invalid(`정의되지 않은 검사가 있다: ${id}`);
     if (
       !isRecord(value) ||
       !isStringArray(value.command) ||

@@ -13,5 +13,5 @@
     "resolveJsonModule": true,
     "skipLibCheck": true
   },
-  "include": ["core/engine", "tests"]
+  "include": ["core/engine", "scripts", "tests"]
 }

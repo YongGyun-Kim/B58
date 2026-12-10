@@ -170,7 +170,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     if (!passed) continue;
     const index = state.stages.findIndex((item) => item.id === stage);
     const done = state.stages[index];
-    if (done === undefined) throw corrupt(file, `단계 ${stage}이 없다.`);
+    if (done === undefined)
+      throw corrupt(file, `단계 목록에 없는 단계다: ${stage}`);
     done.status = "completed";
     done.completedAt = at;
     const following = state.stages[index + 1];
@@ -193,7 +194,7 @@ export function readWork(
   if (!existsSync(file)) {
     throw new EngineError(
       "work-not-found",
-      `작업 ${work}이 없다.`,
+      `없는 작업이다: ${work}`,
       "b58 status로 작업 목록을 확인한다.",
     );
   }
