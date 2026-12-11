@@ -186,14 +186,15 @@ b58 update
 
 ## 문서
 
-| 문서                                                                | 읽을 때                                      |
-| ------------------------------------------------------------------- | -------------------------------------------- |
-| [요구사항 문장 규칙](docs/requirements/writing-rules.md)            | 요구사항 문장의 단어와 문장 구조를 정할 때   |
-| [요구사항 문서 형식](docs/requirements/spec-format.md)              | 요구사항 문서와 스토리 문서를 쓸 때          |
-| [용어집 규칙](docs/requirements/glossary-rules.md)                  | 용어를 더하거나 바꿀 때                      |
-| [설계 문서 형식](docs/design/design-format.md)                      | 규칙, 데이터, 상태, 화면을 설계 문서로 쓸 때 |
-| [가드레일 킷](core/guardrails/README.md)                            | lint 규칙, 검증 CLI, 기능 지도를 볼 때       |
-| [가드레일 킷의 배경과 출처](docs/agent-workflow/SESSION-HANDOFF.md) | 가드레일 킷이 따르는 방식의 근거를 확인할 때 |
+| 문서                                                                | 읽을 때                                                    |
+| ------------------------------------------------------------------- | ---------------------------------------------------------- |
+| [요구사항 문장 규칙](docs/requirements/writing-rules.md)            | 요구사항 문장의 단어와 문장 구조를 정할 때                 |
+| [요구사항 문서 형식](docs/requirements/spec-format.md)              | 요구사항 문서와 스토리 문서를 쓸 때                        |
+| [용어집 규칙](docs/requirements/glossary-rules.md)                  | 용어를 더하거나 바꿀 때                                    |
+| [설계 문서 형식](docs/design/design-format.md)                      | 규칙, 데이터, 상태, 화면을 설계 문서로 쓸 때               |
+| [가드레일 킷](core/guardrails/README.md)                            | lint 규칙, 검증 CLI, 기능 지도를 볼 때                     |
+| [가드레일 킷의 배경과 출처](docs/agent-workflow/SESSION-HANDOFF.md) | 가드레일 킷이 따르는 방식의 근거를 확인할 때               |
+| [설계 결정 기록](docs/decisions.md)                                 | 이전에 고른 선택지와 이유를 확인할 때, 결정을 바꾸려 할 때 |
 
 요구사항과 설계 문서의 형식은 정해져 있다. 엔진에는 이 문서를 쓰는 단계가 아직 없다.
 
@@ -206,7 +207,7 @@ b58 update
 - `harness/claude/` - Claude Code 연결부의 원본. 스킬, 검증 에이전트, 훅 등록
 - `scripts/` - 실행 파일 빌드, 설치 스크립트, 다음 버전 계산
 - `tests/` - 엔진, 훅, 연결부 설치, 설치와 업데이트, 버전 계산의 테스트
-- `docs/` - 요구사항과 설계 문서의 형식, 가드레일 킷의 배경
+- `docs/` - 요구사항과 설계 문서의 형식, 가드레일 킷의 배경, 설계 결정 기록
 - `experiments/` - 요구사항 문서의 해석이 일치하는지 본 실험
 - `dist/` - 빌드 결과물. git에 넣지 않는다
 
