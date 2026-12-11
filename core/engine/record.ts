@@ -4,12 +4,21 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 
 export const RECORD_DIR = ".b58";
+
+const LOCK_WAIT_MS = 5000;
+const LOCK_STALE_MS = 60_000;
+const LOCK_RETRY_MS = 50;
+const VERDICTS = ["pass", "issues", "incomplete"] as const;
+
+export type Verdict = (typeof VERDICTS)[number];
 
 export type CheckRecord = {
   id: string;
@@ -37,7 +46,17 @@ export type StageReported = {
   checks: CheckRecord[];
 };
 
-export type WorkEvent = WorkStarted | StageReported;
+export type VerificationRecorded = {
+  seq: number;
+  at: string;
+  type: "verification-recorded";
+  stage: string;
+  verdict: Verdict;
+  agent: string | null;
+  evidence: string;
+};
+
+export type WorkEvent = WorkStarted | StageReported | VerificationRecorded;
 
 export type StageStatus = "pending" | "active" | "completed";
 
@@ -54,16 +73,31 @@ export type WorkState = {
     passed: boolean;
     checks: CheckRecord[];
   } | null;
+  verification: {
+    at: string;
+    stage: string;
+    verdict: Verdict;
+    evidence: string;
+  } | null;
+  reportsWithoutVerdict: number;
 };
 
-export function findRoot(start: string): string | null {
+function findUp(start: string, name: string): string | null {
   let dir = start;
   for (;;) {
-    if (existsSync(join(dir, RECORD_DIR))) return dir;
+    if (existsSync(join(dir, name))) return dir;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
+}
+
+export function findRoot(start: string): string | null {
+  return findUp(start, RECORD_DIR);
+}
+
+export function rootForNewRecord(start: string): string {
+  return findRoot(start) ?? findUp(start, ".git") ?? start;
 }
 
 function workDir(root: string, work: string): string {
@@ -104,6 +138,10 @@ function isCheckRecord(value: unknown): value is CheckRecord {
   );
 }
 
+function isVerdict(value: unknown): value is Verdict {
+  return VERDICTS.some((verdict) => verdict === value);
+}
+
 function parseEvent(file: string, index: number, line: string): WorkEvent {
   const where = `${index + 1}번째 줄`;
   let data: unknown;
@@ -140,6 +178,18 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       return { seq, at, type: "stage-reported", stage, passed, checks };
     }
   }
+  if (data.type === "verification-recorded") {
+    const { stage, verdict, agent, evidence } = data;
+    if (
+      typeof stage === "string" &&
+      isVerdict(verdict) &&
+      (typeof agent === "string" || agent === null) &&
+      typeof evidence === "string"
+    ) {
+      const type = "verification-recorded";
+      return { seq, at, type, stage, verdict, agent, evidence };
+    }
+  }
   throw corrupt(file, `${where}의 형식이 맞지 않는다.`);
 }
 
@@ -160,14 +210,28 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       completedAt: null,
     })),
     lastReport: null,
+    verification: null,
+    reportsWithoutVerdict: 0,
   };
   for (const event of events.slice(1)) {
-    if (event.type !== "stage-reported" || event.stage !== state.current) {
+    if (event.type === "work-started" || event.stage !== state.current) {
       throw corrupt(file, `${event.seq}번째 사건이 현재 단계와 맞지 않는다.`);
     }
+    if (event.type === "verification-recorded") {
+      const { at, stage, verdict, evidence } = event;
+      state.verification = { at, stage, verdict, evidence };
+      continue;
+    }
     const { at, stage, passed, checks } = event;
+    const verdict = state.verification?.verdict ?? "incomplete";
     state.lastReport = { at, stage, passed, checks };
-    if (!passed) continue;
+    state.verification = null;
+    if (!passed) {
+      state.reportsWithoutVerdict =
+        verdict === "incomplete" ? state.reportsWithoutVerdict + 1 : 0;
+      continue;
+    }
+    state.reportsWithoutVerdict = 0;
     const index = state.stages.findIndex((item) => item.id === stage);
     const done = state.stages[index];
     if (done === undefined)
@@ -207,6 +271,14 @@ export function readWork(
   return { state, nextSeq: events.length + 1 };
 }
 
+export function listOpenWorks(
+  root: string,
+): { state: WorkState; nextSeq: number }[] {
+  return listWorks(root)
+    .map((id) => readWork(root, id))
+    .filter((item) => item.state.current !== null);
+}
+
 export function appendEvent(
   root: string,
   work: string,
@@ -227,4 +299,48 @@ export function writeEvidence(
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(content, null, 2)}\n`);
   return relative;
+}
+
+function lockAge(lock: string): number {
+  try {
+    return Date.now() - statSync(lock).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+export function withWorkLock<T>(
+  root: string,
+  work: string,
+  action: () => T,
+): T {
+  const lock = join(workDir(root, work), "lock");
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  mkdirSync(workDir(root, work), { recursive: true });
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      const taken =
+        error instanceof Error && "code" in error && error.code === "EEXIST";
+      if (!taken) throw error;
+    }
+    if (lockAge(lock) > LOCK_STALE_MS) {
+      rmSync(lock, { recursive: true, force: true });
+    } else if (Date.now() > deadline) {
+      throw new EngineError(
+        "record-busy",
+        `다른 b58 명령이 작업 ${work}의 기록을 쓰고 있다.`,
+        "잠시 뒤에 같은 명령을 다시 실행한다.",
+      );
+    } else {
+      Bun.sleepSync(LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return action();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
 }

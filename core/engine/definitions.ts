@@ -2,11 +2,19 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 
-export type CheckDefinition = {
+export const BUILTIN_CHECKS = ["verification"] as const;
+
+export type BuiltinCheck = (typeof BUILTIN_CHECKS)[number];
+
+export type CommandCheck = { id: string; title: string; command: string[] };
+
+export type BuiltinCheckDefinition = {
   id: string;
   title: string;
-  command: string[];
+  builtin: BuiltinCheck;
 };
+
+export type CheckDefinition = CommandCheck | BuiltinCheckDefinition;
 
 export type StageDefinition = {
   id: string;
@@ -23,6 +31,10 @@ const CHECKS_DIR = join(CORE_DIR, "checks");
 const STAGES_DIR = join(CORE_DIR, "stages");
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
 
+export const HARNESS_DIR = EMBEDDED_IN_EXECUTABLE
+  ? join(import.meta.dir, "harness")
+  : join(dirname(CORE_DIR), "harness");
+
 function invalid(file: string, problem: string): EngineError {
   return new EngineError(
     "definition-invalid",
@@ -37,6 +49,10 @@ function listFiles(dir: string, extension: string): string[] {
     .sort();
 }
 
+function isBuiltinCheck(value: unknown): value is BuiltinCheck {
+  return BUILTIN_CHECKS.some((name) => name === value);
+}
+
 export function loadChecks(): Map<string, CheckDefinition> {
   const checks = new Map<string, CheckDefinition>();
   for (const name of listFiles(CHECKS_DIR, ".json")) {
@@ -48,12 +64,22 @@ export function loadChecks(): Map<string, CheckDefinition> {
       throw invalid(file, "JSON으로 읽을 수 없다.");
     }
     if (!isRecord(data)) throw invalid(file, "객체가 아니다.");
-    const { id, title, command } = data;
+    const { id, title, command, builtin } = data;
     if (id !== name.slice(0, -".json".length)) {
       throw invalid(file, "id가 파일 이름과 다르다.");
     }
     if (typeof title !== "string" || title === "") {
       throw invalid(file, "title이 없다.");
+    }
+    if (builtin !== undefined) {
+      if (command !== undefined || !isBuiltinCheck(builtin)) {
+        throw invalid(
+          file,
+          "builtin이 엔진에 없는 이름이거나 command와 함께 적혀 있다.",
+        );
+      }
+      checks.set(id, { id, title, builtin });
+      continue;
     }
     if (!isStringArray(command) || command.length === 0) {
       throw invalid(file, "command가 문자열 배열이 아니거나 비어 있다.");
@@ -102,4 +128,14 @@ export function loadStages(
   }
   if (stages.length === 0) throw invalid(STAGES_DIR, "단계 정의가 없다.");
   return stages;
+}
+
+export function stageVerifies(stageId: string): boolean {
+  const checks = loadChecks();
+  const stage = loadStages(checks).find((item) => item.id === stageId);
+  if (stage === undefined) return false;
+  return stage.checks.some((id) => {
+    const check = checks.get(id);
+    return check !== undefined && "builtin" in check;
+  });
 }

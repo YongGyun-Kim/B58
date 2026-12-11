@@ -1,8 +1,11 @@
 #!/usr/bin/env bun
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { next, report, start, status } from "./commands.ts";
-import { EngineError } from "./errors.ts";
+import { EngineError, isRecord } from "./errors.ts";
+import { HOOK_NAMES, isHookName, runHook } from "./hooks.ts";
+import { init } from "./init.ts";
 import { findRoot, RECORD_DIR } from "./record.ts";
 import { update } from "./update.ts";
 import { VERSION } from "./version.ts";
@@ -14,27 +17,42 @@ const USAGE = `b58 <명령> [옵션]
   next                             현재 단계의 지시문을 출력한다
   report                           현재 단계의 검사를 실행한다. 모두 통과하면 다음 단계로 넘어간다
   status                           작업의 상태를 출력한다
+  init                             프로젝트에 Claude Code 연결부(스킬, 검증 에이전트, 훅 등록)를 쓴다
+  hook <이름>                      하네스가 실행하는 훅이다. 표준 입력으로 훅 입력 JSON을 받는다
   update                           최신 릴리스로 엔진을 갱신한다
 
 옵션
   --work <작업 ID>   next, report, status의 대상 작업. 열린 작업이 하나면 생략한다
-  --dir <경로>       프로젝트 폴더. 생략하면 현재 폴더에서 위로 올라가며 ${RECORD_DIR} 폴더를 찾는다
+  --dir <경로>       프로젝트 폴더. 생략하면 현재 폴더에서 위로 올라가며 ${RECORD_DIR} 폴더를 찾는다.
+                     ${RECORD_DIR} 폴더가 없으면 start와 init은 git 저장소의 최상위 폴더에 만든다
   --check            update가 새 버전이 있는지 확인만 한다
   --version          엔진 버전을 출력한다
   --help             이 안내를 출력한다
 
+훅 이름
+  ${HOOK_NAMES.join(", ")}
+
 종료 코드
   0  명령이 끝났다
   1  report의 검사가 실패해서 단계가 넘어가지 않았다
-  2  명령을 실행하지 못했다`;
+  2  명령을 실행하지 못했다
+
+hook의 종료 코드는 Claude Code의 규약을 따른다
+  0  통과시킨다. stop은 막을 때도 0이고 표준 출력에 decision을 쓴다
+  1  훅을 실행하지 못했다. 하네스는 그대로 진행한다
+  2  도구 호출을 거부한다. 이유는 표준 오류에 쓴다`;
 
 const OPTIONS_BY_COMMAND: Record<string, string[]> = {
   start: ["title", "dir"],
   next: ["work", "dir"],
   report: ["work", "dir"],
   status: ["work", "dir"],
+  init: ["dir"],
+  hook: [],
   update: ["check"],
 };
+
+const POSITIONALS_BY_COMMAND: Record<string, number> = { start: 1, hook: 1 };
 
 function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
@@ -42,6 +60,24 @@ function print(value: unknown): void {
 
 function usageError(message: string): EngineError {
   return new EngineError("usage", message, "b58 --help로 사용법을 확인한다.");
+}
+
+function hook(name: string | undefined): number {
+  try {
+    if (!isHookName(name)) {
+      throw new Error(`없는 훅이다: ${name ?? ""}. ${HOOK_NAMES.join(", ")}`);
+    }
+    const input: unknown = JSON.parse(readFileSync(0, "utf8"));
+    if (!isRecord(input)) throw new Error("훅 입력이 JSON 객체가 아니다.");
+    const result = runHook(name, input);
+    if (result.stdout !== undefined) console.log(result.stdout);
+    if (result.stderr !== undefined) console.error(result.stderr);
+    return result.code;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`b58 hook을 실행하지 못했다: ${message}`);
+    return 1;
+  }
 }
 
 async function main(args: string[]): Promise<number> {
@@ -73,15 +109,20 @@ async function main(args: string[]): Promise<number> {
   if (refused !== undefined) {
     throw usageError(`${command} 명령은 --${refused} 옵션을 받지 않는다.`);
   }
-  if (rest.length > (command === "start" ? 1 : 0)) {
+  if (rest.length > (POSITIONALS_BY_COMMAND[command] ?? 0)) {
     throw usageError(`${command} 명령에 인자가 너무 많다.`);
   }
 
+  if (command === "hook") return hook(rest[0]);
   if (command === "update") {
     print(await update(values.check === true));
     return 0;
   }
   const base = resolve(values.dir ?? process.cwd());
+  if (command === "init") {
+    print(init(base));
+    return 0;
+  }
   if (command === "start") {
     print(start(base, rest[0], values.title));
     return 0;

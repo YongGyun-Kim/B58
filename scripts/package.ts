@@ -40,6 +40,7 @@ function build(version: string, out: string, targets: string[]): void {
           `B58_VERSION=${JSON.stringify(version)}`,
           "--asset=core/stages",
           "--asset=core/checks",
+          "--asset=harness",
           "core/engine/cli.ts",
           `--outfile=${binary}`,
         ],

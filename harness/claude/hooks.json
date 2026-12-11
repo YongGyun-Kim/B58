@@ -1,0 +1,28 @@
+{
+  "PreToolUse": [
+    {
+      "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+      "hooks": [
+        { "type": "command", "command": "b58 hook pre-tool-use", "timeout": 10 }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "hooks": [
+        { "type": "command", "command": "b58 hook stop", "timeout": 10 }
+      ]
+    }
+  ],
+  "SubagentStop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "b58 hook subagent-stop",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
+}

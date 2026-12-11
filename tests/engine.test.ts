@@ -1,47 +1,20 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const CLI = join(import.meta.dir, "..", "core", "engine", "cli.ts");
-const FAKE_LINT = `import { existsSync } from "node:fs";
-const failing = existsSync("lint-fails");
-console.log(JSON.stringify({ ok: !failing, failing: failing ? ["a.ts"] : [] }));
-process.exit(failing ? 1 : 0);
-`;
+import { b58, makeProject, useLintCommand, verifierStops } from "./helpers.ts";
 
 let project = "";
 
-function b58(cwd: string, ...args: string[]) {
-  const result = spawnSync(process.execPath, [CLI, ...args], {
-    cwd,
-    encoding: "utf8",
-  });
-  const text = result.status === 2 ? result.stderr : result.stdout;
-  return { code: result.status, json: JSON.parse(text) };
-}
-
-function useLintCommand(command: string[]): void {
-  mkdirSync(join(project, ".b58"), { recursive: true });
-  writeFileSync(
-    join(project, ".b58", "config.json"),
-    JSON.stringify({ checks: { lint: { command } } }),
-  );
-}
-
 beforeEach(() => {
-  project = mkdtempSync(join(tmpdir(), "b58-test-"));
-  writeFileSync(join(project, "fake-lint.mjs"), FAKE_LINT);
-  useLintCommand([process.execPath, "fake-lint.mjs"]);
+  project = makeProject();
 });
 
 afterEach(() => {
@@ -91,6 +64,7 @@ test("검사가 통과하면 다음 단계로 넘어가고 마지막 단계 뒤�
   expect(develop.json.nextStage).toBe("11-verify");
   expect(b58(project, "next").json.stage.id).toBe("11-verify");
 
+  verifierStops(project, "판정: 통과");
   const verify = b58(project, "report");
   expect(verify.code).toBe(0);
   expect(verify.json.nextStage).toBeNull();
@@ -116,7 +90,7 @@ test("증거 파일은 검사 명령의 출력과 종료 코드를 담는다", (
 });
 
 test("실행할 수 없는 검사 명령은 실패로 판정한다", () => {
-  useLintCommand(["b58-no-such-command"]);
+  useLintCommand(project, ["b58-no-such-command"]);
   b58(project, "start", "add-login", "--title", "로그인");
 
   const { code, json } = b58(project, "report");
@@ -157,6 +131,39 @@ test("하위 폴더에서 실행해도 프로젝트의 기록을 찾는다", () 
     join(".b58", "work", "add-login", "evidence", "2-lint.json"),
   );
   expect(existsSync(join(nested, ".b58"))).toBe(false);
+});
+
+test("기록 폴더가 없으면 start는 git 저장소의 최상위 폴더에 기록을 만든다", () => {
+  rmSync(join(project, ".b58"), { recursive: true });
+  writeFileSync(join(project, ".git"), "gitdir: /elsewhere/worktrees/demo\n");
+  const nested = join(project, "apps", "web");
+  mkdirSync(nested, { recursive: true });
+
+  const { code } = b58(nested, "start", "add-login", "--title", "로그인");
+
+  expect(code).toBe(0);
+  expect(
+    existsSync(join(project, ".b58", "work", "add-login", "events.jsonl")),
+  ).toBe(true);
+  expect(existsSync(join(nested, ".b58"))).toBe(false);
+});
+
+test("기록 폴더가 git 최상위보다 아래에 있으면 start는 그 기록 폴더를 쓴다", () => {
+  rmSync(join(project, ".b58"), { recursive: true });
+  mkdirSync(join(project, ".git"));
+  const nested = join(project, "apps", "web");
+  mkdirSync(nested, { recursive: true });
+  mkdirSync(join(project, "apps", ".b58"));
+
+  const { code } = b58(nested, "start", "add-login", "--title", "로그인");
+
+  expect(code).toBe(0);
+  expect(
+    existsSync(
+      join(project, "apps", ".b58", "work", "add-login", "events.jsonl"),
+    ),
+  ).toBe(true);
+  expect(existsSync(join(project, ".b58"))).toBe(false);
 });
 
 test("같은 작업 ID로 두 번 시작할 수 없고 형식이 틀린 ID는 받지 않는다", () => {
@@ -208,3 +215,29 @@ test("설정 파일이 정의되지 않은 검사를 가리키면 오류다", ()
   expect(code).toBe(2);
   expect(json.error.code).toBe("config-invalid");
 });
+
+test("오래된 잠금은 지우고 보고를 기록한다", () => {
+  b58(project, "start", "add-login", "--title", "로그인");
+  const lock = join(project, ".b58", "work", "add-login", "lock");
+  mkdirSync(lock);
+  const old = new Date(Date.now() - 5 * 60 * 1000);
+  utimesSync(lock, old, old);
+
+  const { code } = b58(project, "report");
+
+  expect(code).toBe(0);
+  expect(existsSync(lock)).toBe(false);
+});
+
+test("다른 명령이 기록을 쓰는 중이면 보고를 기록하지 않는다", () => {
+  b58(project, "start", "add-login", "--title", "로그인");
+  const workDir = join(project, ".b58", "work", "add-login");
+  mkdirSync(join(workDir, "lock"));
+
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(2);
+  expect(json.error.code).toBe("record-busy");
+  const events = readFileSync(join(workDir, "events.jsonl"), "utf8");
+  expect(events.trim().split("\n")).toHaveLength(1);
+}, 15_000);
