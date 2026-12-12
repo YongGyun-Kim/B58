@@ -170,9 +170,13 @@ export type Decision = {
   rejected: string;
 };
 
+export type Requirement = { id: string; text: string; sources: string[] };
+
 export type SpecSummary = {
   size: Size;
   purpose: string;
+  requirements: Requirement[];
+  outOfScope: string[];
   decisions: Decision[];
   counts: {
     functional: number;
@@ -529,7 +533,7 @@ function readSource(
   item: Item,
   decisions: Set<string>,
   report: Report,
-): string {
+): Requirement {
   const match = SOURCE_MARK.exec(item.text);
   if (match === null) {
     report(
@@ -537,9 +541,10 @@ function readSource(
       "출처",
       `${item.id}의 문장 끝에 출처를 쓴다. 출처는 요청, 답, "결정"의 ID 중 하나 이상이고 쉼표로 나눈다. 예: [요청], [답, D1]`,
     );
-    return item.text;
+    return { id: item.id, text: item.text, sources: [] };
   }
-  for (const source of (match[1] ?? "").split(",").map((s) => s.trim())) {
+  const sources = (match[1] ?? "").split(",").map((s) => s.trim());
+  for (const source of sources) {
     if (SOURCES.includes(source)) continue;
     if (!DECISION_ID.test(source)) {
       report(
@@ -555,7 +560,11 @@ function readSource(
       );
     }
   }
-  return item.text.slice(0, match.index).trimEnd();
+  return {
+    id: item.id,
+    text: item.text.slice(0, match.index).trimEnd(),
+    sources,
+  };
 }
 
 function checkBlock(
@@ -796,6 +805,8 @@ function readRequirements(
       .map((line) => line.text)
       .join("\n")
       .trim(),
+    requirements: [],
+    outOfScope: [],
     decisions: [],
     counts: { functional: 0, nonFunctional: 0, constraints: 0, others: 0 },
     assumptions: [],
@@ -854,7 +865,9 @@ function readRequirements(
     for (const item of [...frs, ...nfrs]) {
       ids.push(item);
       result.ids.add(item.id);
-      const sentence = readSource(item, decisionIds, report);
+      const requirement = readSource(item, decisionIds, report);
+      const sentence = requirement.text;
+      result.requirements.push(requirement);
       sentences.push({ line: item.line, text: sentence });
       if (!sentence.includes("시스템은")) {
         report(
@@ -940,6 +953,7 @@ function readRequirements(
     const items = topItems(outOfScope.body).filter(
       (item) => !EMPTY_MARK.test(item.text),
     );
+    result.outOfScope = items.map((item) => item.text);
     if (items.length === 0) {
       report(
         outOfScope.line,
@@ -1206,6 +1220,8 @@ export function summarizeSpec(root: string, work: string): SpecSummary | null {
   return {
     size: requirements.size,
     purpose: requirements.purpose,
+    requirements: requirements.requirements,
+    outOfScope: requirements.outOfScope,
     decisions: requirements.decisions,
     counts: requirements.counts,
     methods,

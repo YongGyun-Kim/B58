@@ -510,7 +510,15 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
     expect(approval.output?.reason).toContain(
       "검사 lint, typecheck, test, criteria-tests를 실행하지 않았다",
     );
-    expect(reported.json.next).toContain("바뀐 요구사항과 결정만");
+    expect(reported.json.next).toContain("review.changes");
+    expect(reported.json.review.changes).toEqual({
+      purpose: null,
+      added: [],
+      changed: [],
+      removed: [],
+      outOfScope: { added: ["가입"], removed: [] },
+      documents: ["docs/work/add-login/requirements.md"],
+    });
     const requested = events("add-login", developer).at(-1);
     expect(requested).toMatchObject({
       type: "approval-requested",
@@ -525,6 +533,9 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
     expect(afterApproval.code).toBe(1);
     expect(checkOf(afterApproval.json, "approval").passed).toBe(true);
     expect(checkOf(afterApproval.json, "lint").passed).toBe(false);
+    expect(afterApproval.json.next).toBe(
+      "검사 lint의 출력이 알려 준 문제를 고친다. 그 뒤에 b58 report를 다시 실행한다.",
+    );
     expect(JSON.parse(stops().stdout).decision).toBe("block");
 
     rmSync(join(developer, "lint-fails"));
@@ -583,6 +594,250 @@ test("검증 단계에서 문서가 바뀌면 판정을 버리고 승인 뒤에 
   }
 });
 
+const FR2_BEFORE =
+  "- FR2. 사용자가 timer status 명령을 실행하면, 시스템은 남은 시간을 출력한다. [요청]";
+const FR2_AFTER =
+  '- FR2. 사용자가 timer status 명령을 실행하면, 시스템은 남은 시간을 "분:초" 형식으로 출력한다. [요청, D2]';
+const D2 = `- D2. 남은 시간은 "분:초" 형식으로 출력한다.
+  - 이유: 25분을 초로 쓰면 1500이 되어 읽기 어렵다.
+  - 근거: 목적
+  - 버린 선택지: 초 단위의 숫자. 사용자가 분으로 바꿔 읽는다.`;
+const TIMER_WITH_D2 = TIMER.replace(FR2_BEFORE, FR2_AFTER).replace(
+  "\n\n## 가정",
+  `\n${D2}\n\n## 가정`,
+);
+
+test("개발 단계에서 요구사항을 고치고 결정을 더하면 review.changes에 바뀐 것만 나온다", () => {
+  approveTimer();
+  const approved = events().find((event) => event.type === "stage-approved");
+  expect(approved?.snapshot).toMatchObject({
+    requirements: [
+      { id: "FR1", sources: ["요청"] },
+      { id: "FR2", sources: ["요청"] },
+      { id: "FR3", sources: ["요청", "D1"] },
+    ],
+    decisions: [{ id: "D1" }],
+    outOfScope: ["휴식 타이머"],
+  });
+  writeSpec(project, WORK, TIMER_WITH_D2, null);
+
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(0);
+  expect(json.waitingFor).toBe("approval");
+  expect(json.next).toContain("review.changes");
+  expect(json.review.changesReason).toBeNull();
+  expect(json.review.changes).toEqual({
+    purpose: null,
+    added: [
+      {
+        kind: "decisions",
+        id: "D2",
+        after: {
+          id: "D2",
+          text: '남은 시간은 "분:초" 형식으로 출력한다.',
+          reason: "25분을 초로 쓰면 1500이 되어 읽기 어렵다.",
+          basis: "목적",
+          rejected: "초 단위의 숫자. 사용자가 분으로 바꿔 읽는다.",
+        },
+      },
+    ],
+    changed: [
+      {
+        kind: "requirements",
+        id: "FR2",
+        before: {
+          id: "FR2",
+          text: "사용자가 timer status 명령을 실행하면, 시스템은 남은 시간을 출력한다.",
+          sources: ["요청"],
+        },
+        after: {
+          id: "FR2",
+          text: '사용자가 timer status 명령을 실행하면, 시스템은 남은 시간을 "분:초" 형식으로 출력한다.',
+          sources: ["요청", "D2"],
+        },
+      },
+    ],
+    removed: [],
+    outOfScope: { added: [], removed: [] },
+    documents: ["docs/work/add-timer/requirements.md"],
+  });
+
+  // 다시 승인하면 그때의 문서가 다음 비교의 기준이 된다.
+  approveCurrent(project, WORK, "prompt-change");
+  expect(b58(project, "report").json.nextStage).toBe("11-verify");
+  writeSpec(
+    project,
+    WORK,
+    TIMER_WITH_D2.replace("- 휴식 타이머", "- 휴식 타이머\n- 알림음 끄기"),
+    null,
+  );
+  const again = b58(project, "report");
+
+  expect(again.json.waitingFor).toBe("approval");
+  expect(again.json.review.changes).toMatchObject({
+    added: [],
+    changed: [],
+    removed: [],
+    outOfScope: { added: ["알림음 끄기"], removed: [] },
+  });
+});
+
+test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 나온다", () => {
+  approveTimer();
+  const changed = TIMER.replace(/- FR3\.[\s\S]*?판정 방법: 사용자 확인\n/, "")
+    .replace(
+      '  - Then 시스템은 "25:00"을 출력한다',
+      '  - Then 시스템은 "25:00"과 "집중"을 출력한다',
+    )
+    .replace("남은 시간을 보려고 한다.", "남은 시간을 확인하려고 한다.")
+    .replace("- 휴식 타이머", "- 알림음 끄기");
+  writeSpec(project, WORK, changed, null);
+
+  const { json } = b58(project, "report");
+
+  expect(json.waitingFor).toBe("approval");
+  expect(json.review.changes).toEqual({
+    purpose: {
+      before:
+        "사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 보려고 한다.",
+      after:
+        "사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 확인하려고 한다.",
+    },
+    added: [],
+    changed: [
+      {
+        kind: "criteria",
+        id: "FR1",
+        before: {
+          id: "FR1",
+          method: "실행 확인",
+          given: ["타이머가 멈춰 있다"],
+          when: ["사용자가 timer start 명령을 실행한다"],
+          then: ['시스템은 "25:00"을 출력한다'],
+        },
+        after: {
+          id: "FR1",
+          method: "실행 확인",
+          given: ["타이머가 멈춰 있다"],
+          when: ["사용자가 timer start 명령을 실행한다"],
+          then: ['시스템은 "25:00"과 "집중"을 출력한다'],
+        },
+      },
+    ],
+    removed: [
+      {
+        kind: "requirements",
+        id: "FR3",
+        before: {
+          id: "FR3",
+          text: "남은 시간이 0초가 되면, 시스템은 알림음을 재생한다.",
+          sources: ["요청", "D1"],
+        },
+      },
+      {
+        kind: "criteria",
+        id: "FR3",
+        before: {
+          id: "FR3",
+          method: "사용자 확인",
+          given: ["타이머가 돌고 있다"],
+          when: ["남은 시간이 0초가 된다"],
+          then: ["사용자가 알림음을 듣는다"],
+        },
+      },
+    ],
+    outOfScope: { added: ["알림음 끄기"], removed: ["휴식 타이머"] },
+    documents: ["docs/work/add-timer/requirements.md"],
+  });
+});
+
+test("요약이 없는 이전 형식의 승인 기록이면 changes는 null이고 이유를 준다", () => {
+  approveTimer();
+  const file = join(project, ".b58", "work", WORK, "events.jsonl");
+  const old = events().map((event) => {
+    if (event.type !== "stage-approved") return event;
+    const written: Record<string, unknown> = { ...event };
+    delete written.snapshot;
+    return written;
+  });
+  writeFileSync(
+    file,
+    `${old.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+  writeSpec(project, WORK, TIMER_WITH_D2, null);
+
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(0);
+  expect(json.waitingFor).toBe("approval");
+  expect(json.review.changes).toBeNull();
+  expect(json.review.changesReason).toBe(
+    "이전 승인의 기록에 문서의 요약이 없다. 요약을 저장하기 전의 엔진이 쓴 기록이다.",
+  );
+  expect(json.review.requirements).toHaveLength(3);
+  expect(json.next).toContain("changes가 null이면");
+  const [state] = b58(project, "status").json.works;
+  expect(state.approval.stage).toBe("05-requirements");
+  expect(state.approval.snapshot).toBeUndefined();
+
+  approveCurrent(project, WORK, "prompt-change");
+  const reapproved = events().filter(
+    (event) => event.type === "stage-approved",
+  );
+  expect(reapproved.at(-1)?.snapshot).toMatchObject({
+    decisions: [{ id: "D1" }, { id: "D2" }],
+  });
+});
+
+test("실패한 보고의 next는 실패한 검사의 안내를 검사 순서대로 담는다", () => {
+  const verifier = makeProject();
+  try {
+    startDeveloping(verifier, "add-login", "로그인", REQUIREMENTS, RUN_STORIES);
+    expect(b58(verifier, "report").json.nextStage).toBe("11-verify");
+    writeFileSync(join(verifier, "lint-fails"), "");
+
+    const withoutVerdict = b58(verifier, "report");
+
+    expect(withoutVerdict.code).toBe(1);
+    const handOff = checkOf(withoutVerdict.json, "verification").output?.next;
+    expect(handOff).toContain("한 번만 넘기고");
+    expect(withoutVerdict.json.next).toBe(
+      `검사 lint의 출력이 알려 준 문제를 고친다. ${handOff}`,
+    );
+
+    rmSync(join(verifier, "lint-fails"));
+    verifierStops(verifier, "판정: 문제 있음\n- AC1.1.2: 실패. 세션이 남았다");
+    const withIssues = b58(verifier, "report");
+
+    expect(withIssues.code).toBe(1);
+    const fix = checkOf(withIssues.json, "verification").output?.next;
+    expect(withIssues.json.next).toBe(fix);
+    expect(fix).toContain("그 에이전트가 끝난 뒤에 b58 report를 실행한다");
+  } finally {
+    rmSync(verifier, { recursive: true, force: true });
+  }
+});
+
+test("summary의 changedFiles에서 이 작업의 문서를 뺀다", () => {
+  write("app.txt", "처음\n");
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "처음");
+  approveTimer(TIMER_WITHOUT_RUN);
+  write("app.txt", "고쳤다\n");
+
+  expect(b58(project, "report").json.nextStage).toBe("11-verify");
+  const done = b58(project, "report");
+
+  expect(done.json.nextStage).toBeNull();
+  expect(done.json.summary.changedFiles).toEqual(["app.txt"]);
+  expect(done.json.summary.changedBeforeStart).toEqual([]);
+  expect(
+    b58(project, "next", "--work", WORK).json.summary.changedFiles,
+  ).toEqual(["app.txt"]);
+});
+
 test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 준다", () => {
   write("app.txt", "처음\n");
   write("keep.txt", "그대로\n");
@@ -630,12 +885,7 @@ test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 �
     ],
     tests: [],
     userChecks: ["FR3"],
-    changedFiles: [
-      "added.ts",
-      "app.txt",
-      "docs/work/add-timer/requirements.md",
-      "커밋한 파일.txt",
-    ],
+    changedFiles: ["added.ts", "app.txt", "커밋한 파일.txt"],
     changedBeforeStart: [],
     documents: ["docs/work/add-timer/requirements.md"],
   });
@@ -665,10 +915,7 @@ test("시작 전부터 바뀌어 있던 파일은 changedFiles에서 빼고 chan
     "keep.txt",
     "reverted.txt",
   ]);
-  expect(json.changedFiles).toEqual([
-    "app.txt",
-    "docs/work/add-timer/requirements.md",
-  ]);
+  expect(json.changedFiles).toEqual(["app.txt"]);
   expect(json.changedBeforeStart).toEqual([
     ".claude/settings.json",
     "keep.txt",

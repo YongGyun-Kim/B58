@@ -68,7 +68,11 @@ test("형식 검사가 실패하면 승인을 요청하지 않는다", () => {
   expect(json.checks[0]).toMatchObject({ id: "spec-format", passed: false });
   expect(json.checks[0].output.problemCount).toBe(1);
   expect(json.checks[1].output.reason).toContain("승인 요청을 기록하지 않았다");
-  expect(json.next).toContain("문제를 고친 뒤");
+  // 최상위 next는 실패한 형식 검사의 안내다. 승인 검사의 "다른 검사를 먼저 고친다"는 넣지 않는다.
+  expect(json.next).toBe(
+    `${json.checks[0].output.next} 그 뒤에 b58 report를 다시 실행한다.`,
+  );
+  expect(json.next).toContain("problems의 문제를 문서에서 고친다");
   expect(types()).toEqual(["work-started", "stage-reported"]);
   expect(approval().status).toBe("none");
 });
@@ -89,6 +93,14 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
     size: "보통",
     purpose:
       "가입한 사용자는 이메일 주소와 비밀번호로 로그인해서 자기 정보를 보려고 한다.",
+    requirements: [
+      {
+        id: "FR1",
+        text: "사용자가 맞는 비밀번호로 로그인을 요청하면, 시스템은 세션을 만든다.",
+        sources: ["요청"],
+      },
+    ],
+    outOfScope: ["소셜 로그인"],
     decisions: [],
     counts: { functional: 1, nonFunctional: 0, constraints: 0, others: 0 },
     methods: { "자동 테스트": 2, "실행 확인": 0, "사용자 확인": 0 },
@@ -99,6 +111,8 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
       "docs/work/add-login/requirements.md",
       "docs/work/add-login/stories.md",
     ],
+    changes: null,
+    changesReason: "사용자가 승인한 문서가 없다. 처음 승인을 요청한다.",
   });
   expect(types()).toEqual([
     "work-started",

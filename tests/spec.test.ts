@@ -842,6 +842,19 @@ test("크기가 작음인 문서의 요약은 요구사항마다 기준을 하�
     size: "작음",
     purpose:
       "가입한 사용자는 이메일 주소와 비밀번호로 로그인해서 자기 정보를 보려고 한다.",
+    requirements: [
+      {
+        id: "FR1",
+        text: "사용자가 맞는 비밀번호로 로그인을 요청하면, 시스템은 세션을 만든다.",
+        sources: ["요청"],
+      },
+      {
+        id: "FR2",
+        text: '사용자가 틀린 비밀번호로 로그인을 요청하면, 시스템은 "비밀번호를 다시 확인해 주세요" 문구를 표시한다.',
+        sources: ["요청", "D1"],
+      },
+    ],
+    outOfScope: ["소셜 로그인"],
     decisions: [
       {
         id: "D1",
@@ -913,6 +926,19 @@ test("크기가 보통인 문서의 요약은 인수 기준과 블록을 기준�
 
   expect(summary).toMatchObject({
     size: "보통",
+    requirements: [
+      {
+        id: "FR1",
+        text: "사용자가 맞는 비밀번호로 로그인을 요청하면, 시스템은 세션을 만든다.",
+        sources: ["요청"],
+      },
+      {
+        id: "NFR1",
+        text: "시스템은 로그인 요청을 받은 시점부터 2초 이하에 세션을 만든다.",
+        sources: ["D1"],
+      },
+    ],
+    outOfScope: ["소셜 로그인"],
     counts: { functional: 1, nonFunctional: 1, constraints: 1, others: 0 },
     methods: { "자동 테스트": 1, "실행 확인": 1, "사용자 확인": 1 },
     decisions: [{ id: "D1", basis: "시작값" }],

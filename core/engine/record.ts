@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
+import { isSpecSnapshot, type SpecSnapshot } from "./snapshot.ts";
 
 export const RECORD_DIR = ".b58";
 
@@ -95,6 +96,7 @@ export type StageApproved = {
   session: string;
   prompt: string;
   origin: PromptOrigin;
+  snapshot: SpecSnapshot | null;
 };
 
 export type WorkEvent =
@@ -137,6 +139,7 @@ export type WorkState = {
     stage: string;
     documents: DocumentRef[];
     origin: PromptOrigin;
+    snapshot: SpecSnapshot | null;
   } | null;
 };
 
@@ -321,15 +324,28 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
   }
   if (data.type === "stage-approved") {
     const { stage, documents, session, prompt, origin } = data;
+    // 이전 버전의 엔진은 문서의 요약을 쓰지 않았다. 요약이 없으면 null로 읽는다.
+    const snapshot = data.snapshot ?? null;
     if (
       typeof stage === "string" &&
       isDocumentList(documents) &&
       typeof session === "string" &&
       typeof prompt === "string" &&
-      isPromptOrigin(origin)
+      isPromptOrigin(origin) &&
+      (snapshot === null || isSpecSnapshot(snapshot))
     ) {
       const type = "stage-approved";
-      return { seq, at, type, stage, documents, session, prompt, origin };
+      return {
+        seq,
+        at,
+        type,
+        stage,
+        documents,
+        session,
+        prompt,
+        origin,
+        snapshot,
+      };
     }
   }
   throw corrupt(file, `${where}의 형식이 맞지 않는다.`);
@@ -374,8 +390,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       continue;
     }
     if (event.type === "stage-approved") {
-      const { at, stage, documents, origin } = event;
-      state.approval = { at, stage, documents, origin };
+      const { at, stage, documents, origin, snapshot } = event;
+      state.approval = { at, stage, documents, origin, snapshot };
       // 승인받은 문서가 바뀌었으니 판정도 새로 받는다. 판정 없이 실패한 보고의 수를 다시 센다.
       state.reportsWithoutVerdict = 0;
       continue;
