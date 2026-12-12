@@ -27,7 +27,7 @@ export const TEST_CHECK = "test";
 const VERDICTLESS_REPORT_LIMIT = 2;
 const PROBLEM_SUMMARY_LIMIT = 20;
 const ASK_FOR_APPROVAL =
-  '출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
+  '출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. 사용자가 요청이나 답에서 필요 없다고 한 것은 더 할 수 있는 것으로 제안하지 않는다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
 const ASK_FOR_REAPPROVAL =
   '출력의 review.changes에 있는, 승인한 문서에서 바뀐 것을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. changes가 null이면 review의 문서 전체 요약을 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
 const MISSING_TEST_COMMAND = `${AUTOMATED_TEST}로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.`;
