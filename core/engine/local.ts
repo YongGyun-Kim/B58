@@ -1,15 +1,34 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { isRecord, isStringArray } from "./errors.ts";
-import { RECORD_DIR } from "./record.ts";
+import { RECORD_DIR, type PromptOrigin } from "./record.ts";
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const PROMPT_LIMIT = 50;
+
+export type PromptRecord = { id: string; at: string };
 
 export type Session = {
   session: string;
   firstSeenAt: string;
   works: string[];
   blockedAt: string | null;
+  prompts: PromptRecord[];
+};
+
+export type Grant = {
+  work: string;
+  request: number;
+  session: string;
+  prompt: string;
+  origin: PromptOrigin;
+  at: string;
 };
 
 function localDir(root: string): string {
@@ -18,6 +37,18 @@ function localDir(root: string): string {
 
 function sessionFile(root: string, session: string): string {
   return join(localDir(root), "sessions", `${session}.json`);
+}
+
+function grantFile(root: string, work: string): string {
+  return join(localDir(root), "grants", `${work}.json`);
+}
+
+function isPromptRecord(value: unknown): value is PromptRecord {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.at === "string"
+  );
 }
 
 export function ensureLocalDir(root: string): string {
@@ -44,12 +75,54 @@ export function readSession(root: string, session: string): Session | null {
   if (!isRecord(data) || typeof data.firstSeenAt !== "string") return null;
   const blockedAt = typeof data.blockedAt === "string" ? data.blockedAt : null;
   const works = isStringArray(data.works) ? data.works : [];
-  return { session, firstSeenAt: data.firstSeenAt, works, blockedAt };
+  const prompts = Array.isArray(data.prompts)
+    ? data.prompts.filter(isPromptRecord)
+    : [];
+  return { session, firstSeenAt: data.firstSeenAt, works, blockedAt, prompts };
 }
 
 export function writeSession(root: string, session: Session): void {
   ensureLocalDir(root);
   const file = sessionFile(root, session.session);
   mkdirSync(join(localDir(root), "sessions"), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(session, null, 2)}\n`);
+  const prompts = session.prompts.slice(-PROMPT_LIMIT);
+  writeFileSync(file, `${JSON.stringify({ ...session, prompts }, null, 2)}\n`);
+}
+
+export function writeGrant(root: string, grant: Grant): void {
+  ensureLocalDir(root);
+  mkdirSync(join(localDir(root), "grants"), { recursive: true });
+  writeFileSync(
+    grantFile(root, grant.work),
+    `${JSON.stringify(grant, null, 2)}\n`,
+  );
+}
+
+export function clearGrant(root: string, work: string): void {
+  rmSync(grantFile(root, work), { force: true });
+}
+
+export function takeGrant(root: string, work: string): Grant | null {
+  const file = grantFile(root, work);
+  if (!existsSync(file)) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    data = null;
+  }
+  clearGrant(root, work);
+  if (!isRecord(data)) return null;
+  const { request, session, prompt, origin, at } = data;
+  if (
+    data.work !== work ||
+    typeof request !== "number" ||
+    typeof session !== "string" ||
+    typeof prompt !== "string" ||
+    (origin !== "typed" && origin !== "unmarked") ||
+    typeof at !== "string"
+  ) {
+    return null;
+  }
+  return { work, request, session, prompt, origin, at };
 }

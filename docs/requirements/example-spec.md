@@ -1,8 +1,6 @@
 # 매체 관리
 
-상태: 초안
-
-`spec-format.md`를 적용한 예시다. 광고 도메인의 내용은 예시를 위해 만든 것이다. 스토리 문서는 `example-spec.stories.md`, 설계 문서는 `docs/design/example-design.md`다.
+`spec-format.md`를 적용한 예시다. 실제 작업의 문서는 제품 저장소의 `docs/work/<작업 ID>/requirements.md`에 둔다. 광고 도메인의 내용은 예시를 위해 만든 것이다. 스토리 문서는 `example-spec.stories.md`, 설계 문서는 `docs/design/example-design.md`다.
 
 ## 목적
 

@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeSpec } from "./helpers.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const CLI = join(ROOT, "core", "engine", "cli.ts");
@@ -139,10 +140,14 @@ test(
       [b58, "start", "add-login", "--title", "로그인"],
       project,
     );
+    writeSpec(project, "add-login");
     const reported = await run([b58, "report"], project);
 
-    expect(JSON.parse(started.stdout).stage.id).toBe("10-develop");
-    expect(JSON.parse(reported.stdout).nextStage).toBe("11-verify");
+    expect(JSON.parse(started.stdout).stage.id).toBe("05-requirements");
+    expect(JSON.parse(reported.stdout).checks).toMatchObject([
+      { id: "spec-format", passed: true },
+      { id: "approval", passed: false, output: { status: "none" } },
+    ]);
     const events = join(project, ".b58", "work", "add-login", "events.jsonl");
     expect(readFileSync(events, "utf8")).toContain('"engine":"1.0.0"');
   },
