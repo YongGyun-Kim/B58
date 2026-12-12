@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { VERIFIER_AGENT } from "../core/engine/checks.ts";
 import { engineCalls, parseVerdict } from "../core/engine/hooks.ts";
 import {
   b58,
@@ -29,6 +30,7 @@ const SESSION = "session-1";
 const CHECKED =
   "- AC1.1.2: 통과. 틀린 비밀번호로 로그인을 요청하고 세션이 없는 것을 봤다";
 const PASS = `판정: 통과\n\n기준\n${CHECKED}`;
+const VERIFIER = { agent_id: "agent-verifier", agent_type: VERIFIER_AGENT };
 
 let project = "";
 
@@ -103,6 +105,85 @@ test("기록 폴더 밖의 파일은 통과시킨다", () => {
 
   expect(source).toEqual({ code: 0, stdout: "", stderr: "" });
   expect(lookalike.code).toBe(0);
+});
+
+test("검증 에이전트가 프로젝트 안에 쓰는 파일 도구 호출을 거부한다", () => {
+  const absolute = tool(
+    "Write",
+    { file_path: join(project, "check.mjs") },
+    VERIFIER,
+  );
+  const relativePath = tool("Write", { file_path: "tmp/check.mjs" }, VERIFIER);
+  const climbing = tool(
+    "Write",
+    { file_path: `../${basename(project)}/check.mjs` },
+    VERIFIER,
+  );
+  const fromSubfolder = tool(
+    "Write",
+    { file_path: "../check.mjs" },
+    { ...VERIFIER, cwd: join(project, "src") },
+  );
+  const edit = tool(
+    "Edit",
+    { file_path: join(project, "src", "a.ts") },
+    VERIFIER,
+  );
+  const record = tool("Write", { file_path: ".b58/config.json" }, VERIFIER);
+
+  for (const result of [
+    absolute,
+    relativePath,
+    climbing,
+    fromSubfolder,
+    edit,
+    record,
+  ]) {
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(
+      "검증 에이전트는 프로젝트의 파일을 만들거나 고치지 않는다",
+    );
+    expect(result.stderr).toContain("프로젝트 밖의 임시 폴더");
+  }
+});
+
+test("검증 에이전트가 프로젝트 밖에 쓰는 임시 파일은 통과시킨다", () => {
+  const temp = tool(
+    "Write",
+    { file_path: join(tmpdir(), "b58-check", "check.mjs") },
+    VERIFIER,
+  );
+  const lookalike = tool(
+    "Write",
+    { file_path: `${project}-notes/check.mjs` },
+    VERIFIER,
+  );
+  const relativePath = tool(
+    "Write",
+    { file_path: "../b58-check/check.mjs" },
+    VERIFIER,
+  );
+
+  expect(temp).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(lookalike.code).toBe(0);
+  expect(relativePath.code).toBe(0);
+});
+
+test("메인 세션과 다른 하위 에이전트는 기록 폴더만 빼고 프로젝트에 쓴다", () => {
+  const other = { agent_id: "agent-explore", agent_type: "Explore" };
+
+  for (const extra of [{}, other]) {
+    const source = tool(
+      "Write",
+      { file_path: join(project, "src", "a.ts") },
+      extra,
+    );
+    const record = tool("Write", { file_path: ".b58/config.json" }, extra);
+
+    expect(source).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(record.code).toBe(2);
+    expect(record.stderr).toContain("엔진만 쓴다");
+  }
 });
 
 test("기록 폴더를 가리키는 셸 명령을 거부하고 읽는 방법을 알려 준다", () => {

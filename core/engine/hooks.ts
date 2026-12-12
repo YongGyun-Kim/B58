@@ -71,6 +71,8 @@ const RESULTS: Record<string, CriterionResult> = {
 };
 
 const DENY_RECORD_FILE = `${RECORD_DIR} 폴더의 파일은 엔진만 쓴다. 이 호출을 거부했다. 검사 명령을 바꿔야 하면 사용자에게 요청한다. 작업을 이어서 하려면 b58 next를 실행한다.`;
+const DENY_VERIFIER_FILE =
+  "검증 에이전트는 프로젝트의 파일을 만들거나 고치지 않는다. 이 호출을 거부했다. 확인에 쓸 임시 파일은 프로젝트 밖의 임시 폴더에 만든다.";
 const DENY_RECORD_SHELL = `${RECORD_DIR}이 들어 있는 셸 명령을 거부했다. 기록을 읽을 때는 Read 도구나 b58 status를 쓴다.`;
 const DENY_HOOK_COMMAND =
   "b58 hook 명령은 하네스가 실행한다. 이 호출을 거부했다. 작업을 이어서 하려면 b58 next를 실행한다.";
@@ -95,9 +97,13 @@ function rootOf(input: HookInput): { cwd: string; root: string } | null {
   return root === null ? null : { cwd, root };
 }
 
-function isInsideRecord(root: string, cwd: string, target: string): boolean {
-  const record = join(root, RECORD_DIR).toLowerCase();
-  const path = relative(record, resolve(cwd, target).toLowerCase());
+// 경로를 글자로만 비교한다. 상대 경로는 cwd에서 풀고 ".."을 정리한다. 심볼릭 링크는 따라가지 않는다.
+// 대소문자를 가리지 않는 파일 시스템을 생각해서 소문자로 비교한다.
+function isInside(folder: string, cwd: string, target: string): boolean {
+  const path = relative(
+    folder.toLowerCase(),
+    resolve(cwd, target).toLowerCase(),
+  );
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`));
 }
 
@@ -195,9 +201,16 @@ function preToolUse(input: HookInput): HookResult {
   const toolInput = isRecord(input.tool_input) ? input.tool_input : {};
   if (tool !== null && FILE_TOOLS.includes(tool)) {
     const target = text(toolInput.file_path) ?? text(toolInput.notebook_path);
-    const guarded =
-      target !== null && isInsideRecord(place.root, place.cwd, target);
-    return guarded ? deny(DENY_RECORD_FILE) : ALLOW;
+    if (target === null) return ALLOW;
+    // 검증 에이전트는 확인에 쓸 임시 파일만 쓴다. 프로젝트 안에는 쓰지 못한다.
+    if (
+      input.agent_type === VERIFIER_AGENT &&
+      isInside(place.root, place.cwd, target)
+    ) {
+      return deny(DENY_VERIFIER_FILE);
+    }
+    const record = join(place.root, RECORD_DIR);
+    return isInside(record, place.cwd, target) ? deny(DENY_RECORD_FILE) : ALLOW;
   }
   const command = tool === "Bash" ? text(toolInput.command) : null;
   if (command === null) return ALLOW;
