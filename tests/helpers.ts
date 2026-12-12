@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,6 +50,8 @@ export function makeProject(): string {
 
 export const REQUIREMENTS = `# 로그인
 
+크기: 보통
+
 ## 목적
 
 가입한 사용자는 이메일 주소와 비밀번호로 로그인해서 자기 정보를 보려고 한다.
@@ -62,7 +64,7 @@ export const REQUIREMENTS = `# 로그인
 
 ### 기능 요구사항
 
-- FR1. 사용자가 맞는 비밀번호로 로그인을 요청하면, 시스템은 세션을 만든다.
+- FR1. 사용자가 맞는 비밀번호로 로그인을 요청하면, 시스템은 세션을 만든다. [요청]
 
 ### 비기능 요구사항
 
@@ -72,6 +74,10 @@ export const REQUIREMENTS = `# 로그인
 
 - 소셜 로그인
 
+## 결정
+
+없음
+
 ## 가정
 
 없음
@@ -79,6 +85,60 @@ export const REQUIREMENTS = `# 로그인
 ## 미정
 
 없음
+`;
+
+export const SMALL_REQUIREMENTS = `# 로그인
+
+크기: 작음
+
+## 목적
+
+가입한 사용자는 이메일 주소와 비밀번호로 로그인해서 자기 정보를 보려고 한다.
+
+## 용어
+
+없음
+
+## 요구사항
+
+### 기능 요구사항
+
+- FR1. 사용자가 맞는 비밀번호로 로그인을 요청하면, 시스템은 세션을 만든다. [요청]
+  - Given 가입한 사용자가 있다
+  - When 사용자가 맞는 비밀번호로 로그인을 요청한다
+  - Then 시스템은 세션을 만든다
+  - 판정 방법: 자동 테스트
+- FR2. 사용자가 틀린 비밀번호로 로그인을 요청하면, 시스템은 "비밀번호를 다시 확인해 주세요" 문구를 표시한다. [요청, D1]
+  - Given 가입한 사용자가 있다
+  - When 사용자가 틀린 비밀번호로 로그인을 요청한다
+  - Then 사용자가 문구를 읽고 비밀번호를 다시 입력할 것을 안다
+  - 판정 방법: 사용자 확인
+
+### 비기능 요구사항
+
+없음
+
+## 범위 밖
+
+- 소셜 로그인
+
+## 결정
+
+- D1. 틀린 비밀번호의 안내 문구는 "비밀번호를 다시 확인해 주세요"로 한다.
+  - 이유: 이메일 주소가 가입되어 있는지 알리지 않는다.
+  - 근거: 시작값
+  - 버린 선택지: "비밀번호가 틀렸어요". 이메일 주소가 가입되어 있다는 것을 알린다.
+
+## 가정
+
+- A1. 사용자는 이메일 주소를 하나만 가진다. 이유: 가입 화면이 이메일 주소를 하나만 받는다.
+
+## 미정
+
+- T1. 로그인 실패 횟수의 상한
+  - 해결 방법: 보안 담당자에게 묻는다
+  - 담당: 사용자
+  - 빠지는 것: 로그인 실패 횟수에 따른 계정 잠금
 `;
 
 export const STORIES = `# 로그인 스토리
@@ -110,12 +170,16 @@ export function writeSpec(
   project: string,
   work: string,
   requirements = REQUIREMENTS,
-  stories = STORIES,
+  stories: string | null = STORIES,
 ): void {
   const dir = join(project, "docs", "work", work);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "requirements.md"), requirements);
-  writeFileSync(join(dir, "stories.md"), stories);
+  if (stories === null) {
+    rmSync(join(dir, "stories.md"), { force: true });
+  } else {
+    writeFileSync(join(dir, "stories.md"), stories);
+  }
 }
 
 export function userTypes(
@@ -151,9 +215,11 @@ export function requestApproval(
   project: string,
   work: string,
   title = "로그인",
+  requirements = REQUIREMENTS,
+  stories: string | null = STORIES,
 ) {
   b58(project, "start", work, "--title", title);
-  writeSpec(project, work);
+  writeSpec(project, work, requirements, stories);
   return b58(project, "report", "--work", work);
 }
 

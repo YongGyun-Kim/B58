@@ -8,6 +8,7 @@ import {
   makeProject,
   REQUIREMENTS,
   requestApproval,
+  SMALL_REQUIREMENTS,
   startDeveloping,
   userTypes,
   writeSpec,
@@ -63,8 +64,9 @@ test("형식 검사가 실패하면 승인을 요청하지 않는다", () => {
 
   expect(code).toBe(1);
   expect(json.waitingFor).toBeNull();
+  expect(json.review).toBeNull();
   expect(json.checks[0]).toMatchObject({ id: "spec-format", passed: false });
-  expect(json.checks[0].output.problemCount).toBe(2);
+  expect(json.checks[0].output.problemCount).toBe(1);
   expect(json.checks[1].output.reason).toContain("승인 요청을 기록하지 않았다");
   expect(json.next).toContain("문제를 고친 뒤");
   expect(types()).toEqual(["work-started", "stage-reported"]);
@@ -82,6 +84,22 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
     { id: "approval", passed: false, output: { status: "none" } },
   ]);
   expect(json.next).toContain("승인을 요청한 뒤 멈춘다");
+  expect(json.next).toContain("review");
+  expect(json.review).toEqual({
+    size: "보통",
+    purpose:
+      "가입한 사용자는 이메일 주소와 비밀번호로 로그인해서 자기 정보를 보려고 한다.",
+    decisions: [],
+    counts: { functional: 1, nonFunctional: 0, constraints: 0, others: 0 },
+    methods: { "자동 테스트": 2, "실행 확인": 0, "사용자 확인": 0 },
+    assumptions: [],
+    openItems: [],
+    userChecks: [],
+    documents: [
+      "docs/work/add-login/requirements.md",
+      "docs/work/add-login/stories.md",
+    ],
+  });
   expect(types()).toEqual([
     "work-started",
     "stage-reported",
@@ -91,6 +109,61 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
   const [state] = b58(project, "status").json.works;
   expect(state.current).toBe("05-requirements");
   expect(state.approvalRequest.documents).toHaveLength(2);
+});
+
+test("크기가 작음이면 스토리 문서 없이 승인을 받고 다음 단계로 간다", () => {
+  const requested = requestApproval(
+    project,
+    WORK,
+    "로그인",
+    SMALL_REQUIREMENTS,
+    null,
+  );
+
+  expect(requested.code).toBe(0);
+  expect(requested.json.waitingFor).toBe("approval");
+  expect(requested.json.review).toMatchObject({
+    size: "작음",
+    decisions: [{ id: "D1", basis: "시작값" }],
+    counts: { functional: 2, nonFunctional: 0, constraints: 0, others: 0 },
+    methods: { "자동 테스트": 1, "실행 확인": 0, "사용자 확인": 1 },
+    assumptions: [{ id: "A1" }],
+    openItems: [
+      {
+        id: "T1",
+        text: "로그인 실패 횟수의 상한",
+        excluded: "로그인 실패 횟수에 따른 계정 잠금",
+      },
+    ],
+    userChecks: [
+      {
+        id: "FR2",
+        then: ["사용자가 문구를 읽고 비밀번호를 다시 입력할 것을 안다"],
+      },
+    ],
+    documents: ["docs/work/add-login/requirements.md"],
+  });
+  expect(requested.json.review.criteria).toBeUndefined();
+  const [state] = b58(project, "status").json.works;
+  expect(state.approvalRequest.documents).toEqual([
+    {
+      path: "docs/work/add-login/requirements.md",
+      sha256: expect.any(String),
+    },
+  ]);
+
+  const again = b58(project, "report");
+  expect(again.json.review.size).toBe("작음");
+
+  userTypes(project, "prompt-1");
+  callsApprove(project, "prompt-1", WORK);
+  const approved = b58(project, "approve");
+  const reported = b58(project, "report");
+
+  expect(approved.json.approved).toBe(true);
+  expect(reported.code).toBe(0);
+  expect(reported.json.review).toBeNull();
+  expect(reported.json.nextStage).toBe("10-develop");
 });
 
 test("승인을 기다리는 동안 다시 보고해도 승인 요청을 새로 기록하지 않는다", () => {

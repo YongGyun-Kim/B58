@@ -5,13 +5,27 @@ import { isRecord, isStringArray } from "./errors.ts";
 import type { DocumentRef } from "./record.ts";
 
 export const WORK_DOCS_DIR = "docs/work";
+export const USER_CHECK = "사용자 확인";
 
 const GLOSSARY_FILE = "docs/glossary.yaml";
-const SECTIONS = ["목적", "용어", "요구사항", "범위 밖", "가정", "미정"];
+const SECTIONS = [
+  "목적",
+  "용어",
+  "요구사항",
+  "범위 밖",
+  "결정",
+  "가정",
+  "미정",
+];
 const FUNCTIONAL = "기능 요구사항";
 const NON_FUNCTIONAL = "비기능 요구사항";
-const METHODS = ["자동 테스트", "시연", "검사", "분석"];
+const SIZES: Size[] = ["작음", "보통"];
+const MAXIMUM_REQUIREMENTS: Record<Size, number> = { 작음: 5, 보통: 30 };
+const METHODS = ["자동 테스트", "실행 확인", USER_CHECK];
 const PRIORITIES = ["필수", "선택"];
+const SOURCES = ["요청", "답"];
+const BASES = ["목적", "제약", "조사", "시작값"];
+const DECISION_FIELDS = ["이유", "근거", "버린 선택지"];
 const BLOCK_FIELDS: Record<string, { kind: string; fields: string[] }> = {
   CN: {
     kind: "제약",
@@ -22,13 +36,7 @@ const BLOCK_FIELDS: Record<string, { kind: string; fields: string[] }> = {
     fields: ["종류", "문장", "근거", "예시", "판정 방법", "우선순위"],
   },
 };
-const OPEN_ITEM_FIELDS = [
-  "임시값",
-  "해결 방법",
-  "담당",
-  "기한",
-  "영향받는 요구사항",
-];
+const OPEN_ITEM_FIELDS = ["해결 방법", "담당", "빠지는 것"];
 const MINIMUM_CRITERIA = 2;
 const MAXIMUM_CRITERIA = 6;
 const MINIMUM_OTHER_EXAMPLES = 2;
@@ -37,17 +45,22 @@ const HEADING = /^(#{1,6})\s+(.+?)\s*$/;
 const FENCE = /^\s*(```|~~~)/;
 const TOP_ITEM = /^-\s+(.*)$/;
 const NESTED_ITEM = /^\s{2,}-\s+(.*)$/;
+const NESTED_LINE = /^\s{2,}\S/;
 const FIELD = /^([^:：]+?)\s*[:：]\s*(.*)$/;
 const NUMBERED = /^([A-Z]+\d+)\.\s+(.+)$/;
 const BLOCK_TITLE = /^(CN|ET)\d+$/;
 const STORY_TITLE = /^US(\d+)\.(\d+)$/;
 const CRITERION_TITLE = /^AC(\d+)\.(\d+)\.(\d+)$/;
-const REQUIREMENT_ID = /(?<![A-Za-z-])(?:NFR|FR|CN|ET)\d+/g;
 const STORY_REQUIREMENT_ID = /(?<![A-Za-z-])(?:NFR|FR)\d+/g;
+const DECISION_ID = /^D\d+$/;
+const SOURCE_MARK = /\s*\[([^[\]]*)\]\s*$/;
+const SIZE_LINE = /^크기\s*[:：]\s*(.*)$/;
+const REASON = /이유\s*[:：]\s*\S/;
 const RANGE_WORD = /이상|이하|초과|미만/;
 const DIGIT = /\d/;
 const EMPTY_MARK = /^(?:-\s+)?없음\.?$/;
 const STEP = /^(Given|When|Then)\s+(.+)$/;
+const UNOBSERVABLE = /자연스럽|처럼\s*보인/;
 
 const SENTENCE_RULES: { rule: string; pattern: RegExp; message: string }[] = [
   {
@@ -104,13 +117,21 @@ const SENTENCE_RULES: { rule: string; pattern: RegExp; message: string }[] = [
 ];
 
 const NOT_CHECKED = [
-  "금지 표현은 요구사항 문장과 Given, When, Then 줄에서만 찾는다. 용어, 범위 밖, 가정, 미정 섹션과 스토리 문장에서는 찾지 않는다.",
+  "출처 표시가 사실과 맞는지는 검사하지 않는다. 표시의 형식과 결정 ID가 있는지만 본다.",
+  "결정의 근거가 사실과 맞는지는 검사하지 않는다. 근거가 목적, 제약, 조사, 시작값 중 하나인지만 본다.",
+  "크기가 작업에 맞는지는 검사하지 않는다. 크기마다 기능 요구사항과 비기능 요구사항의 수만 본다.",
+  "판정 방법이 기준에 맞는지는 검사하지 않는다. 에이전트가 실행해서 볼 수 있는 결과에 사용자 확인을 썼는지는 보지 않는다.",
+  "필요한 동작이 빠졌는지와 요구사항끼리 어긋나는지는 검사하지 않는다.",
+  "금지 표현은 요구사항 문장과 Given, When, Then 줄에서만 찾는다. 용어, 범위 밖, 결정, 가정, 미정 섹션과 스토리 문장에서는 찾지 않는다.",
+  '양이 바뀌는 동작("늘린다", "높인다")에 수치가 있는지는 검사하지 않는다.',
   "용어집에 없는 명사가 있는지는 검사하지 않는다. 형태소 분석이 필요하다. 용어집의 쓰지 않는 말만 찾는다.",
   "범위 표현 중 부터와 까지는 양쪽에 수치가 있을 때만 찾는다.",
   "수치가 있는 요구사항에 경계값을 쓴 인수 기준이 있는지는 검사하지 않는다. 사람이나 모델이 판단한다.",
   "문장 규칙 S1, S2, S3, S4, S6, V4, N4, A3, C2, C3, C4는 검사하지 않는다. 사람이나 모델이 판단한다.",
   "여러 독자의 해석이 같은지는 검사하지 않는다.",
 ];
+
+export type Size = "작음" | "보통";
 
 export type Problem = {
   file: string;
@@ -125,12 +146,53 @@ export type SpecResult = {
   notChecked: string[];
 };
 
+export type Criterion = {
+  id: string;
+  requirements: string[];
+  method: string;
+  given: string[];
+  when: string[];
+  then: string[];
+};
+
+export type Decision = {
+  id: string;
+  text: string;
+  reason: string;
+  basis: string;
+  rejected: string;
+};
+
+export type SpecSummary = {
+  size: Size;
+  purpose: string;
+  decisions: Decision[];
+  counts: {
+    functional: number;
+    nonFunctional: number;
+    constraints: number;
+    others: number;
+  };
+  methods: Record<string, number>;
+  criteria: Criterion[];
+  assumptions: { id: string; text: string }[];
+  openItems: { id: string; text: string; excluded: string }[];
+};
+
 type Line = { number: number; text: string };
 type Section = { title: string; line: number; body: Line[] };
 type Field = { value: string; line: number; items: Line[] };
 type Report = (line: number, rule: string, message: string) => void;
 type Avoided = { word: string; term: string; pattern: RegExp };
 type Sentence = { line: number; text: string };
+type Item = { id: string; line: number; text: string; nested: Line[] };
+type Steps = Pick<Criterion, "given" | "when" | "then" | "method">;
+type Requirements = Omit<SpecSummary, "size" | "methods" | "criteria"> & {
+  size: Size | null;
+  ids: Set<string>;
+  criteria: Criterion[];
+  blockCriteria: Criterion[];
+};
 
 export function documentPaths(work: string): {
   requirements: string;
@@ -167,7 +229,7 @@ function readLines(file: string): Line[] {
   const lines: Line[] = [];
   let fenced = false;
   readFileSync(file, "utf8")
-    .replace(/^\uFEFF/, "")
+    .replace(/^﻿/, "")
     .split(/\r?\n/)
     .forEach((text, index) => {
       if (FENCE.test(text)) {
@@ -216,6 +278,16 @@ function topItems(lines: Line[]): Line[] {
   });
 }
 
+function dedent(lines: Line[]): Line[] {
+  const indent = Math.min(
+    ...lines.map((line) => line.text.length - line.text.trimStart().length),
+  );
+  return lines.map((line) => ({
+    number: line.number,
+    text: line.text.slice(indent),
+  }));
+}
+
 function parseFields(lines: Line[]): Map<string, Field> {
   const fields = new Map<string, Field>();
   let last: Field | null = null;
@@ -237,6 +309,13 @@ function parseFields(lines: Line[]): Map<string, Field> {
 
 function isFilled(field: Field | undefined): field is Field {
   return field !== undefined && (field.value !== "" || field.items.length > 0);
+}
+
+function fieldText(field: Field | undefined): string {
+  if (field === undefined) return "";
+  return [field.value, ...field.items.map((item) => item.text)]
+    .filter((text) => text !== "")
+    .join("\n");
 }
 
 function loadAvoided(root: string, problems: Problem[]): Avoided[] {
@@ -326,34 +405,160 @@ function checkChoice(
   }
 }
 
-function checkNumberedList(
+function numberedItems(
   section: Section,
   prefix: string,
   example: string,
   report: Report,
-): { id: string; line: number; text: string }[] {
-  const found: { id: string; line: number; text: string }[] = [];
-  for (const item of topItems(section.body)) {
-    if (EMPTY_MARK.test(item.text)) continue;
-    const match = NUMBERED.exec(item.text);
+): Item[] {
+  const groups: { head: Line; nested: Line[] }[] = [];
+  for (const line of section.body) {
+    const top = TOP_ITEM.exec(line.text);
+    if (top !== null) {
+      groups.push({
+        head: { number: line.number, text: top[1] ?? "" },
+        nested: [],
+      });
+    } else if (NESTED_LINE.test(line.text)) {
+      groups.at(-1)?.nested.push(line);
+    }
+  }
+  const found: Item[] = [];
+  for (const { head, nested } of groups) {
+    if (EMPTY_MARK.test(head.text)) continue;
+    const match = NUMBERED.exec(head.text);
     const id = match?.[1] ?? "";
     if (match === null || id.replace(/\d+$/, "") !== prefix) {
       report(
-        item.number,
+        head.number,
         "형식",
         `"${section.title}"의 항목은 "${example}" 형식으로 한 줄에 하나씩 쓴다.`,
       );
       continue;
     }
-    found.push({ id, line: item.number, text: match[2] ?? "" });
+    found.push({
+      id,
+      line: head.number,
+      text: match[2] ?? "",
+      nested: dedent(nested),
+    });
   }
   return found;
 }
 
-function checkBlock(section: Section, sentences: Sentence[], report: Report) {
+function readSteps(
+  label: string,
+  items: Line[],
+  line: number,
+  rule: string,
+  sentences: Sentence[],
+  report: Report,
+): Steps {
+  const steps: Record<string, string[]> = { Given: [], When: [], Then: [] };
+  const methods: string[] = [];
+  for (const item of items) {
+    const step = STEP.exec(item.text);
+    const field = FIELD.exec(item.text);
+    if (step !== null) {
+      const text = step[2] ?? "";
+      steps[step[1] ?? ""]?.push(text);
+      sentences.push({ line: item.number, text });
+      const unobservable = UNOBSERVABLE.exec(text);
+      if (step[1] === "Then" && unobservable !== null) {
+        report(
+          item.number,
+          "Then",
+          `"${unobservable[0]}": 볼 수 있는 결과를 쓴다. 무엇이 화면이나 출력에 나오는지 쓴다.`,
+        );
+      }
+    } else if (field !== null && (field[1] ?? "").trim() === "판정 방법") {
+      methods.push((field[2] ?? "").trim());
+    } else {
+      report(
+        item.number,
+        rule,
+        `${label}에는 Given, When, Then, 판정 방법 줄만 쓴다.`,
+      );
+    }
+  }
+  const missing = Object.entries(steps)
+    .filter(([, texts]) => texts.length === 0)
+    .map(([name]) => name);
+  if (missing.length > 0) {
+    report(
+      line,
+      rule,
+      `${label}에 ${missing.join(", ")} 줄이 없다. "- Given [처음 상태]", "- When [사건]", "- Then [관찰할 수 있는 결과]"를 쓴다.`,
+    );
+  }
+  const method = methods[0] ?? "";
+  if (methods.length > 1) {
+    report(
+      line,
+      rule,
+      `${label}에 판정 방법 줄이 ${methods.length}개다. 판정 방법은 한 줄만 쓴다.`,
+    );
+  } else if (!METHODS.includes(method)) {
+    report(
+      line,
+      rule,
+      `${label}의 "- 판정 방법:"에 ${METHODS.join(", ")} 중 하나를 쓴다.`,
+    );
+  }
+  return {
+    given: steps.Given ?? [],
+    when: steps.When ?? [],
+    then: steps.Then ?? [],
+    method,
+  };
+}
+
+function isStepLine(line: Line): boolean {
+  const field = FIELD.exec(line.text);
+  return STEP.test(line.text) || (field?.[1] ?? "").trim() === "판정 방법";
+}
+
+function readSource(
+  item: Item,
+  decisions: Set<string>,
+  report: Report,
+): string {
+  const match = SOURCE_MARK.exec(item.text);
+  if (match === null) {
+    report(
+      item.line,
+      "출처",
+      `${item.id}의 문장 끝에 출처를 쓴다. 출처는 요청, 답, "결정"의 ID 중 하나 이상이고 쉼표로 나눈다. 예: [요청], [답, D1]`,
+    );
+    return item.text;
+  }
+  for (const source of (match[1] ?? "").split(",").map((s) => s.trim())) {
+    if (SOURCES.includes(source)) continue;
+    if (!DECISION_ID.test(source)) {
+      report(
+        item.line,
+        "출처",
+        `${item.id}의 출처에 쓸 수 없는 값이 있다: "${source}". 출처에는 요청, 답, "결정"의 ID(D1)만 쓴다.`,
+      );
+    } else if (!decisions.has(source)) {
+      report(
+        item.line,
+        "출처",
+        `${item.id}의 출처가 "결정"에 없는 ID를 가리킨다: ${source}. "결정"에 ${source}를 쓰거나 출처를 고친다.`,
+      );
+    }
+  }
+  return item.text.slice(0, match.index).trimEnd();
+}
+
+function checkBlock(
+  section: Section,
+  sentences: Sentence[],
+  report: Report,
+): Criterion | null {
   const prefix = section.title.replace(/\d+$/, "");
   const rule = BLOCK_FIELDS[prefix];
-  if (rule === undefined) return;
+  if (rule === undefined) return null;
   const fields = parseFields(section.body);
   for (const name of rule.fields) {
     if (!isFilled(fields.get(name))) {
@@ -392,102 +597,119 @@ function checkBlock(section: Section, sentences: Sentence[], report: Report) {
       `${section.title}에 수치가 있다. 경계값을 쓴 예시를 "- 예시:" 칸에 쓴다.`,
     );
   }
+  return {
+    id: section.title,
+    requirements: [section.title],
+    method: fields.get("판정 방법")?.value ?? "",
+    given: [],
+    when: [],
+    then: body === undefined || body.value === "" ? [] : [body.value],
+  };
 }
 
-function checkAssumptions(section: Section, report: Report) {
-  const items = checkNumberedList(
-    section,
-    "A",
-    "- A1. [가정 내용]. 이유: [이유]. 작성: 에이전트. 상태: 미확인",
-    report,
-  );
-  for (const item of items) {
-    const complete =
-      /이유\s*[:：]/.test(item.text) &&
-      /작성\s*[:：]\s*(?:사용자|에이전트)/.test(item.text) &&
-      /상태\s*[:：]\s*(?:미확인|확인)/.test(item.text);
-    if (!complete) {
+function readDecision(item: Item, report: Report): Decision {
+  const fields = parseFields(item.nested);
+  for (const name of DECISION_FIELDS) {
+    if (!isFilled(fields.get(name))) {
+      const none =
+        name === "버린 선택지" ? ' 버린 선택지가 없으면 "없음"을 쓴다.' : "";
+      report(
+        item.line,
+        "결정",
+        `${item.id}에 "${name}" 칸이 없거나 비어 있다. ${item.id} 바로 아래에 들여 써서 "- ${name}: 값"을 쓴다.${none}`,
+      );
+    }
+  }
+  const basis = fields.get("근거");
+  if (
+    basis !== undefined &&
+    basis.value !== "" &&
+    !BASES.includes(basis.value)
+  ) {
+    report(
+      basis.line,
+      "결정",
+      `${item.id}의 "근거"는 ${BASES.join(", ")} 중 하나다. 근거가 약하면 시작값을 쓴다.`,
+    );
+  }
+  return {
+    id: item.id,
+    text: item.text,
+    reason: fieldText(fields.get("이유")),
+    basis: fieldText(basis),
+    rejected: fieldText(fields.get("버린 선택지")),
+  };
+}
+
+function readOpenItem(
+  item: Item,
+  report: Report,
+): SpecSummary["openItems"][number] {
+  const fields = parseFields(item.nested);
+  for (const name of OPEN_ITEM_FIELDS) {
+    if (!isFilled(fields.get(name))) {
       report(
         item.line,
         "형식",
-        `${item.id}에 "이유:", "작성: 사용자 | 에이전트", "상태: 미확인 | 확인"을 모두 쓴다.`,
+        `${item.id}에 "${name}" 칸이 없거나 비어 있다. ${item.id} 바로 아래에 들여 써서 "- ${name}: 값"을 쓴다.`,
       );
     }
   }
-  return items;
-}
-
-function checkOpenItems(
-  section: Section,
-  known: Set<string>,
-  report: Report,
-): { id: string; line: number }[] {
-  const found: { id: string; line: number }[] = [];
-  const groups: { head: Line; nested: Line[] }[] = [];
-  for (const line of section.body) {
-    const top = TOP_ITEM.exec(line.text);
-    if (top !== null) {
-      groups.push({
-        head: { number: line.number, text: top[1] ?? "" },
-        nested: [],
-      });
-    } else if (NESTED_ITEM.test(line.text)) {
-      groups.at(-1)?.nested.push({
-        number: line.number,
-        text: line.text.replace(/^\s+/, ""),
-      });
-    }
-  }
-  for (const { head, nested } of groups) {
-    if (EMPTY_MARK.test(head.text)) continue;
-    const match = NUMBERED.exec(head.text);
-    const id = match?.[1] ?? "";
-    if (match === null || !/^T\d+$/.test(id)) {
+  for (const [name, field] of fields) {
+    if (!OPEN_ITEM_FIELDS.includes(name)) {
       report(
-        head.number,
+        field.line,
         "형식",
-        '"미정"의 항목은 "- T1. [결정할 내용]" 형식으로 쓰고, 그 아래에 임시값, 해결 방법, 담당, 기한, 영향받는 요구사항을 쓴다.',
+        `${item.id}에는 ${OPEN_ITEM_FIELDS.join(", ")} 칸만 쓴다: "${name}". 에이전트가 정할 수 있는 값이면 "결정"에 쓴다.`,
       );
-      continue;
-    }
-    found.push({ id, line: head.number });
-    const fields = parseFields(nested);
-    for (const name of OPEN_ITEM_FIELDS) {
-      if (!isFilled(fields.get(name))) {
-        report(
-          head.number,
-          "형식",
-          `${id}에 "${name}" 칸이 없거나 비어 있다. 임시값이 없으면 "없음. 영향받는 요구사항을 구현하지 않는다"를 쓴다.`,
-        );
-      }
-    }
-    const affected = fields.get("영향받는 요구사항");
-    for (const target of affected?.value.match(REQUIREMENT_ID) ?? []) {
-      if (!known.has(target)) {
-        report(
-          affected?.line ?? head.number,
-          "ID",
-          `요구사항에 없는 ID를 가리킨다: ${target} (${id}).`,
-        );
-      }
     }
   }
-  return found;
+  return {
+    id: item.id,
+    text: item.text,
+    excluded: fieldText(fields.get("빠지는 것")),
+  };
 }
 
-function checkRequirements(
-  lines: Line[],
-  avoided: Avoided[],
-  report: Report,
-): Set<string> {
-  const covered = new Set<string>();
-  const ids: { id: string; line: number }[] = [];
-  const sentences: Sentence[] = [];
-  const { head, sections } = split(lines, 2);
-  const title = head.find((line) => headingOf(line)?.level === 1);
-  if (title === undefined) {
+function readHead(head: Line[], report: Report): Size | null {
+  const title = head.findIndex((line) => headingOf(line)?.level === 1);
+  if (title === -1) {
     report(1, "섹션", '첫 줄에 "# [작업 제목]"을 쓴다.');
   }
+  const found = head.slice(title + 1).flatMap((line) => {
+    const match = SIZE_LINE.exec(line.text.trim());
+    return match === null
+      ? []
+      : [{ line: line.number, value: (match[1] ?? "").trim() }];
+  });
+  const [first, second] = found;
+  if (first === undefined) {
+    report(
+      1,
+      "크기",
+      '제목 아래, 첫 "##" 섹션 앞에 "크기: 작음"이나 "크기: 보통"을 한 줄로 쓴다.',
+    );
+    return null;
+  }
+  if (second !== undefined) {
+    report(second.line, "크기", "크기 줄이 두 번 나온다. 크기는 한 줄만 쓴다.");
+  }
+  const size = SIZES.find((value) => value === first.value);
+  if (size === undefined) {
+    report(
+      first.line,
+      "크기",
+      `크기의 값은 ${SIZES.join(", ")} 중 하나다: "${first.value}".`,
+    );
+    return null;
+  }
+  return size;
+}
+
+function checkSections(
+  sections: Section[],
+  report: Report,
+): Map<string, Section> {
   const byTitle = new Map<string, Section>();
   for (const section of sections) {
     if (!SECTIONS.includes(section.title)) {
@@ -536,6 +758,46 @@ function checkRequirements(
       `섹션의 순서가 다르다. ${SECTIONS.join(", ")}의 순서로 쓴다.`,
     );
   }
+  return byTitle;
+}
+
+function readRequirements(
+  lines: Line[],
+  avoided: Avoided[],
+  report: Report,
+): Requirements {
+  const ids: { id: string; line: number }[] = [];
+  const sentences: Sentence[] = [];
+  const { head, sections } = split(lines, 2);
+  const size = readHead(head, report);
+  const byTitle = checkSections(sections, report);
+  const result: Requirements = {
+    size,
+    purpose: (byTitle.get("목적")?.body ?? [])
+      .map((line) => line.text)
+      .join("\n")
+      .trim(),
+    decisions: [],
+    counts: { functional: 0, nonFunctional: 0, constraints: 0, others: 0 },
+    assumptions: [],
+    openItems: [],
+    ids: new Set(),
+    criteria: [],
+    blockCriteria: [],
+  };
+
+  const decisions = byTitle.get("결정");
+  if (decisions !== undefined) {
+    const items = numberedItems(
+      decisions,
+      "D",
+      "- D1. [에이전트가 정한 것]",
+      report,
+    );
+    ids.push(...items);
+    result.decisions = items.map((item) => readDecision(item, report));
+  }
+  const decisionIds = new Set(result.decisions.map((decision) => decision.id));
 
   const requirements = byTitle.get("요구사항");
   if (requirements !== undefined) {
@@ -555,43 +817,75 @@ function checkRequirements(
     const frs =
       functional === undefined
         ? []
-        : checkNumberedList(
+        : numberedItems(
             functional,
             "FR",
-            "- FR1. [조건], 시스템은 [대상]을 [동작]한다.",
+            "- FR1. [조건], 시스템은 [대상]을 [동작]한다. [요청]",
             report,
           );
     const nfrs =
       nonFunctional === undefined
         ? []
-        : checkNumberedList(
+        : numberedItems(
             nonFunctional,
             "NFR",
-            "- NFR1. 시스템은 [기준 시점]부터 [수치와 범위 표현]에 [대상]을 [동작]한다.",
+            "- NFR1. 시스템은 [기준 시점]부터 [수치와 단위] 이하에 [대상]을 [동작]한다. [D1]",
             report,
           );
     for (const item of [...frs, ...nfrs]) {
       ids.push(item);
-      covered.add(item.id);
-      sentences.push({ line: item.line, text: item.text });
-      if (!item.text.includes("시스템은")) {
+      result.ids.add(item.id);
+      const sentence = readSource(item, decisionIds, report);
+      sentences.push({ line: item.line, text: sentence });
+      if (!sentence.includes("시스템은")) {
         report(
           item.line,
           "S5",
           `${item.id}의 주체가 시스템이 아니다. 사용자의 행위는 조건으로 쓰고 "시스템은 [대상]을 [동작]한다"로 쓴다.`,
         );
       }
-    }
-    for (const item of nfrs) {
-      if (!DIGIT.test(item.text) || !RANGE_WORD.test(item.text)) {
+      if (
+        item.id.startsWith("NFR") &&
+        (!DIGIT.test(sentence) || !RANGE_WORD.test(sentence))
+      ) {
         report(
           item.line,
           "NFR",
           `${item.id}에 수치와 범위 표현(이상, 이하, 초과, 미만)이 있어야 한다. 수치로 쓸 수 없으면 기능 요구사항으로 쓴다.`,
         );
       }
+      const steps = topItems(item.nested);
+      if (size === "작음") {
+        result.criteria.push({
+          id: item.id,
+          requirements: [item.id],
+          ...readSteps(
+            `${item.id} 아래`,
+            steps,
+            item.line,
+            "확인 방법",
+            sentences,
+            report,
+          ),
+        });
+      } else if (size === "보통" && steps.some(isStepLine)) {
+        report(
+          item.line,
+          "확인 방법",
+          `크기가 보통이면 ${item.id} 아래에 Given, When, Then, 판정 방법 줄을 쓰지 않는다. 스토리 문서의 인수 기준으로 옮긴다.`,
+        );
+      }
     }
-    const blocks: Section[] = [];
+    const total = frs.length + nfrs.length;
+    if (size !== null && total > MAXIMUM_REQUIREMENTS[size]) {
+      report(
+        requirements.line,
+        "크기",
+        size === "작음"
+          ? `크기가 작음인데 기능 요구사항과 비기능 요구사항이 ${total}개다. 작음은 ${MAXIMUM_REQUIREMENTS.작음}개 이하다. 요구사항을 줄이거나, 크기를 보통으로 바꾸고 스토리 문서를 쓴다.`
+          : `기능 요구사항과 비기능 요구사항이 ${total}개다. ${MAXIMUM_REQUIREMENTS.보통}개 이하로 쓴다. 넘으면 작업을 나누자고 사용자에게 제안한다.`,
+      );
+    }
     for (const part of parts) {
       if (part.title === FUNCTIONAL || part.title === NON_FUNCTIONAL) continue;
       if (!BLOCK_TITLE.test(part.title)) {
@@ -602,11 +896,18 @@ function checkRequirements(
         );
         continue;
       }
-      blocks.push(part);
       ids.push({ id: part.title, line: part.line });
-      checkBlock(part, sentences, report);
+      const criterion = checkBlock(part, sentences, report);
+      if (criterion !== null) result.blockCriteria.push(criterion);
     }
-    if (frs.length + nfrs.length + blocks.length === 0) {
+    result.counts = {
+      functional: frs.length,
+      nonFunctional: nfrs.length,
+      constraints: result.blockCriteria.filter((c) => c.id.startsWith("CN"))
+        .length,
+      others: result.blockCriteria.filter((c) => c.id.startsWith("ET")).length,
+    };
+    if (total + result.blockCriteria.length === 0) {
       report(
         requirements.line,
         "섹션",
@@ -630,24 +931,47 @@ function checkRequirements(
   }
   const assumptions = byTitle.get("가정");
   if (assumptions !== undefined) {
-    ids.push(...checkAssumptions(assumptions, report));
+    const items = numberedItems(
+      assumptions,
+      "A",
+      "- A1. [참으로 두고 진행하는 사실]. 이유: [그렇게 본 이유]",
+      report,
+    );
+    for (const item of items) {
+      if (!REASON.test(item.text)) {
+        report(
+          item.line,
+          "형식",
+          `${item.id}에 "이유:"와 그렇게 본 이유를 같은 줄에 쓴다. 형식: "- A1. [참으로 두고 진행하는 사실]. 이유: [그렇게 본 이유]"`,
+        );
+      }
+    }
+    ids.push(...items);
+    result.assumptions = items.map(({ id, text }) => ({ id, text }));
   }
   const openItems = byTitle.get("미정");
   if (openItems !== undefined) {
-    const known = new Set(ids.map((item) => item.id));
-    ids.push(...checkOpenItems(openItems, known, report));
+    const items = numberedItems(
+      openItems,
+      "T",
+      "- T1. [지금 정할 수 없는 것]",
+      report,
+    );
+    ids.push(...items);
+    result.openItems = items.map((item) => readOpenItem(item, report));
   }
   reportDuplicates(ids, report);
   lint(sentences, avoided, report);
-  return covered;
+  return result;
 }
 
 function checkCriterion(
   criterion: Section,
   story: RegExpExecArray,
+  requirements: string[],
   sentences: Sentence[],
   report: Report,
-): void {
+): Criterion | null {
   const match = CRITERION_TITLE.exec(criterion.title);
   if (match === null) {
     report(
@@ -655,7 +979,7 @@ function checkCriterion(
       "인수 기준",
       `인수 기준의 제목이 아니다: "### ${criterion.title}". "### AC${story[1]}.${story[2]}.1" 형식으로 쓴다.`,
     );
-    return;
+    return null;
   }
   if (match[1] !== story[1] || match[2] !== story[2]) {
     report(
@@ -664,52 +988,29 @@ function checkCriterion(
       `인수 기준 ID의 앞 두 숫자가 스토리 ID와 다르다: ${criterion.title} (스토리 ${story[0]}).`,
     );
   }
-  const counts: Record<string, number> = { Given: 0, When: 0, Then: 0 };
-  let method: string | null = null;
-  for (const item of topItems(criterion.body)) {
-    const step = STEP.exec(item.text);
-    const field = FIELD.exec(item.text);
-    if (step !== null) {
-      const name = step[1] ?? "";
-      counts[name] = (counts[name] ?? 0) + 1;
-      sentences.push({ line: item.number, text: step[2] ?? "" });
-    } else if (field !== null && (field[1] ?? "").trim() === "판정 방법") {
-      method = (field[2] ?? "").trim();
-    } else {
-      report(
-        item.number,
-        "인수 기준",
-        `${criterion.title}에는 Given, When, Then, 판정 방법 줄만 쓴다.`,
-      );
-    }
-  }
-  const missing = Object.entries(counts)
-    .filter(([, count]) => count === 0)
-    .map(([name]) => name);
-  if (missing.length > 0) {
-    report(
+  return {
+    id: criterion.title,
+    requirements,
+    ...readSteps(
+      criterion.title,
+      topItems(criterion.body),
       criterion.line,
       "인수 기준",
-      `${criterion.title}에 ${missing.join(", ")} 줄이 없다. "- Given [처음 상태]", "- When [사건]", "- Then [관찰할 수 있는 결과]"를 쓴다.`,
-    );
-  }
-  if (method === null || !METHODS.includes(method)) {
-    report(
-      criterion.line,
-      "인수 기준",
-      `${criterion.title}의 "- 판정 방법:"에 ${METHODS.join(", ")} 중 하나를 쓴다.`,
-    );
-  }
+      sentences,
+      report,
+    ),
+  };
 }
 
-function checkStories(
+function readStories(
   lines: Line[],
-  requirements: Set<string> | null,
+  requirements: Set<string>,
   avoided: Avoided[],
   report: Report,
-): void {
+): Criterion[] {
   const ids: { id: string; line: number }[] = [];
   const sentences: Sentence[] = [];
+  const criteria: Criterion[] = [];
   const referenced = new Set<string>();
   const { head, sections } = split(lines, 2);
   if (!head.some((line) => headingOf(line)?.level === 1)) {
@@ -751,7 +1052,7 @@ function checkStories(
     }
     checkChoice(fields.get("우선순위"), "우선순위", PRIORITIES, report);
     const targets = fields.get("요구사항");
-    const named = targets?.value.match(STORY_REQUIREMENT_ID) ?? [];
+    const named = [...(targets?.value.match(STORY_REQUIREMENT_ID) ?? [])];
     if (targets !== undefined && targets.value !== "" && named.length === 0) {
       report(
         targets.line,
@@ -761,7 +1062,7 @@ function checkStories(
     }
     for (const id of named) {
       referenced.add(id);
-      if (requirements !== null && !requirements.has(id)) {
+      if (!requirements.has(id)) {
         report(
           targets?.line ?? section.line,
           "스토리",
@@ -777,12 +1078,13 @@ function checkStories(
         `${section.title}의 인수 기준이 ${count}개다. ${MINIMUM_CRITERIA}개 이상 ${MAXIMUM_CRITERIA}개 이하로 쓴다. 정상 상황과 예외 또는 경계 상황을 각각 하나 이상 쓴다.`,
       );
     }
-    for (const criterion of parts.sections) {
-      ids.push({ id: criterion.title, line: criterion.line });
-      checkCriterion(criterion, story, sentences, report);
+    for (const part of parts.sections) {
+      ids.push({ id: part.title, line: part.line });
+      const criterion = checkCriterion(part, story, named, sentences, report);
+      if (criterion !== null) criteria.push(criterion);
     }
   }
-  for (const id of requirements ?? []) {
+  for (const id of requirements) {
     if (!referenced.has(id)) {
       report(
         1,
@@ -793,9 +1095,18 @@ function checkStories(
   }
   reportDuplicates(ids, report);
   lint(sentences, avoided, report);
+  return criteria;
 }
 
-export function checkSpec(root: string, work: string): SpecResult {
+function inspect(
+  root: string,
+  work: string,
+): {
+  documents: DocumentRef[];
+  problems: Problem[];
+  requirements: Requirements | null;
+  criteria: Criterion[];
+} {
   const paths = documentPaths(work);
   const problems: Problem[] = [];
   const reporter =
@@ -803,34 +1114,84 @@ export function checkSpec(root: string, work: string): SpecResult {
     (line, rule, message) => {
       problems.push({ file, line, rule, message });
     };
-  const missing = (file: string, kind: string) => {
-    reporter(file)(1, "파일", `${kind}가 없다. 이 경로에 ${kind}를 쓴다.`);
-  };
   const avoided = loadAvoided(root, problems);
-  let requirements: Set<string> | null = null;
+  const storiesWritten = existsSync(join(root, paths.stories));
+  let requirements: Requirements | null = null;
+  let criteria: Criterion[] = [];
   if (existsSync(join(root, paths.requirements))) {
-    requirements = checkRequirements(
+    requirements = readRequirements(
       readLines(join(root, paths.requirements)),
       avoided,
       reporter(paths.requirements),
     );
+    if (requirements.size === "작음") {
+      criteria = requirements.criteria;
+      if (storiesWritten) {
+        reporter(paths.stories)(
+          1,
+          "파일",
+          "크기가 작음이면 스토리 문서를 쓰지 않는다. 파일을 지운다.",
+        );
+      }
+    } else if (requirements.size === "보통" && storiesWritten) {
+      criteria = readStories(
+        readLines(join(root, paths.stories)),
+        requirements.ids,
+        avoided,
+        reporter(paths.stories),
+      );
+    } else if (requirements.size === "보통") {
+      reporter(paths.stories)(
+        1,
+        "파일",
+        "스토리 문서가 없다. 크기가 보통이면 이 경로에 스토리 문서를 쓴다.",
+      );
+    }
+    criteria = [...criteria, ...requirements.blockCriteria];
   } else {
-    missing(paths.requirements, "요구사항 문서");
-  }
-  if (existsSync(join(root, paths.stories))) {
-    checkStories(
-      readLines(join(root, paths.stories)),
-      requirements,
-      avoided,
-      reporter(paths.stories),
+    reporter(paths.requirements)(
+      1,
+      "파일",
+      "요구사항 문서가 없다. 이 경로에 요구사항 문서를 쓴다.",
     );
-  } else {
-    missing(paths.stories, "스토리 문서");
   }
   problems.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
   return {
     documents: hashDocuments(root, work),
     problems,
-    notChecked: NOT_CHECKED,
+    requirements,
+    criteria,
+  };
+}
+
+export function checkSpec(root: string, work: string): SpecResult {
+  const { documents, problems } = inspect(root, work);
+  return { documents, problems, notChecked: NOT_CHECKED };
+}
+
+export function summarizeSpec(root: string, work: string): SpecSummary | null {
+  const { problems, requirements, criteria } = inspect(root, work);
+  if (
+    problems.length > 0 ||
+    requirements === null ||
+    requirements.size === null
+  ) {
+    return null;
+  }
+  const methods: Record<string, number> = Object.fromEntries(
+    METHODS.map((method) => [method, 0]),
+  );
+  for (const { method } of criteria) {
+    methods[method] = (methods[method] ?? 0) + 1;
+  }
+  return {
+    size: requirements.size,
+    purpose: requirements.purpose,
+    decisions: requirements.decisions,
+    counts: requirements.counts,
+    methods,
+    criteria,
+    assumptions: requirements.assumptions,
+    openItems: requirements.openItems,
   };
 }

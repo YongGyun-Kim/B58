@@ -20,7 +20,7 @@ export const VERIFIER_AGENT = "b58-verifier";
 const VERDICTLESS_REPORT_LIMIT = 2;
 const PROBLEM_SUMMARY_LIMIT = 20;
 const ASK_FOR_APPROVAL =
-  "문서의 경로와 요구사항의 요약을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.";
+  '출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
 
 export type CommandRun = {
   id: string;
