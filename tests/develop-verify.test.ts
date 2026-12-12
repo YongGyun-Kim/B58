@@ -122,6 +122,25 @@ function types(work = WORK): string[] {
   return events(work).map((event) => event.type);
 }
 
+// 문서의 요약을 쓰지 않던 이전 버전의 엔진이 남긴 기록처럼 만든다.
+function dropSnapshots(type: string): void {
+  const file = join(project, ".b58", "work", WORK, "events.jsonl");
+  const old = events().map((event) => {
+    if (event.type !== type) return event;
+    const written: Record<string, unknown> = { ...event };
+    delete written.snapshot;
+    return written;
+  });
+  writeFileSync(
+    file,
+    `${old.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+}
+
+function requestCount(): number {
+  return types().filter((type) => type === "approval-requested").length;
+}
+
 function git(...args: string[]) {
   const result = spawnSync(
     "git",
@@ -512,6 +531,7 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
     );
     expect(reported.json.next).toContain("review.changes");
     expect(reported.json.review.changes).toEqual({
+      base: "approved",
       purpose: null,
       added: [],
       changed: [],
@@ -628,6 +648,7 @@ test("개발 단계에서 요구사항을 고치고 결정을 더하면 review.c
   expect(json.next).toContain("review.changes");
   expect(json.review.changesReason).toBeNull();
   expect(json.review.changes).toEqual({
+    base: "approved",
     purpose: null,
     added: [
       {
@@ -698,6 +719,7 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
 
   expect(json.waitingFor).toBe("approval");
   expect(json.review.changes).toEqual({
+    base: "approved",
     purpose: {
       before:
         "사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 보려고 한다.",
@@ -754,17 +776,7 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
 
 test("요약이 없는 이전 형식의 승인 기록이면 changes는 null이고 이유를 준다", () => {
   approveTimer();
-  const file = join(project, ".b58", "work", WORK, "events.jsonl");
-  const old = events().map((event) => {
-    if (event.type !== "stage-approved") return event;
-    const written: Record<string, unknown> = { ...event };
-    delete written.snapshot;
-    return written;
-  });
-  writeFileSync(
-    file,
-    `${old.map((event) => JSON.stringify(event)).join("\n")}\n`,
-  );
+  dropSnapshots("stage-approved");
   writeSpec(project, WORK, TIMER_WITH_D2, null);
 
   const { code, json } = b58(project, "report");
@@ -788,6 +800,122 @@ test("요약이 없는 이전 형식의 승인 기록이면 changes는 null이�
   expect(reapproved.at(-1)?.snapshot).toMatchObject({
     decisions: [{ id: "D1" }, { id: "D2" }],
   });
+});
+
+test("승인 전에 문서를 고치고 다시 보고하면 앞의 요청과 비교한 changes가 나온다", () => {
+  const first = requestApproval(project, WORK, "타이머", TIMER, null);
+  expect(first.json.review.changes).toBeNull();
+  expect(events().at(-1)).toMatchObject({
+    type: "approval-requested",
+    snapshot: { decisions: [{ id: "D1" }], outOfScope: ["휴식 타이머"] },
+  });
+  writeSpec(project, WORK, TIMER_WITH_D2, null);
+
+  const second = b58(project, "report");
+
+  expect(second.code).toBe(0);
+  expect(second.json.waitingFor).toBe("approval");
+  expect(second.json.next).toContain("앞에서 보여 준 문서에서 바뀐 것");
+  expect(second.json.review.changesReason).toBeNull();
+  expect(second.json.review.changes).toMatchObject({
+    base: "requested",
+    purpose: null,
+    added: [{ kind: "decisions", id: "D2" }],
+    changed: [
+      {
+        kind: "requirements",
+        id: "FR2",
+        before: { sources: ["요청"] },
+        after: { sources: ["요청", "D2"] },
+      },
+    ],
+    removed: [],
+    outOfScope: { added: [], removed: [] },
+    documents: ["docs/work/add-timer/requirements.md"],
+  });
+
+  // 문서를 고치지 않고 다시 보고해도 같은 문서의 요청과는 비교하지 않는다.
+  const repeated = b58(project, "report");
+
+  expect(requestCount()).toBe(2);
+  expect(repeated.json.review.changes).toEqual(second.json.review.changes);
+
+  // 한 번 더 고치면 가장 최근 요청과 비교한다.
+  writeSpec(
+    project,
+    WORK,
+    TIMER_WITH_D2.replace("- 휴식 타이머", "- 휴식 타이머\n- 알림음 끄기"),
+    null,
+  );
+  const third = b58(project, "report");
+
+  expect(third.json.review.changes).toMatchObject({
+    base: "requested",
+    added: [],
+    changed: [],
+    removed: [],
+    outOfScope: { added: ["알림음 끄기"], removed: [] },
+  });
+});
+
+test("문서를 고치지 않고 다시 보고하면 처음 요청의 changes는 null로 남는다", () => {
+  requestApproval(project, WORK, "타이머", TIMER, null);
+
+  const again = b58(project, "report");
+
+  expect(again.json.waitingFor).toBe("approval");
+  expect(requestCount()).toBe(1);
+  expect(again.json.review.changes).toBeNull();
+  expect(again.json.review.changesReason).toBe(
+    "사용자가 승인한 문서와 앞에서 승인을 요청한 다른 문서가 없다. 처음 승인을 요청하는 문서다.",
+  );
+});
+
+test("승인한 문서가 있으면 그 뒤의 요청이 아니라 승인한 문서와 비교한다", () => {
+  approveTimer();
+  writeSpec(project, WORK, TIMER_WITH_D2, null);
+  expect(b58(project, "report").json.review.changes.base).toBe("approved");
+  writeSpec(
+    project,
+    WORK,
+    TIMER_WITH_D2.replace("- 휴식 타이머", "- 알림음 끄기"),
+    null,
+  );
+
+  const { json } = b58(project, "report");
+
+  expect(requestCount()).toBe(3);
+  expect(json.next).toContain("승인한 문서에서 바뀐 것");
+  expect(json.review.changes).toMatchObject({
+    base: "approved",
+    added: [{ kind: "decisions", id: "D2" }],
+    changed: [{ kind: "requirements", id: "FR2" }],
+    removed: [],
+    outOfScope: { added: ["알림음 끄기"], removed: ["휴식 타이머"] },
+  });
+});
+
+test("요약이 없는 이전 형식의 승인 요청 기록이면 changes는 null이고 이유를 준다", () => {
+  requestApproval(project, WORK, "타이머", TIMER, null);
+  dropSnapshots("approval-requested");
+  writeSpec(project, WORK, TIMER_WITH_D2, null);
+
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(0);
+  expect(json.waitingFor).toBe("approval");
+  expect(json.review.changes).toBeNull();
+  expect(json.review.changesReason).toBe(
+    "앞의 승인 요청 기록에 문서의 요약이 없다. 요약을 저장하기 전의 엔진이 쓴 기록이다.",
+  );
+  expect(events().at(-1)).toMatchObject({
+    type: "approval-requested",
+    snapshot: { decisions: [{ id: "D1" }, { id: "D2" }] },
+  });
+  const [state] = b58(project, "status").json.works;
+  expect(state.approvalRequest.documents).toHaveLength(1);
+  expect(state.approvalRequest.snapshot).toBeUndefined();
+  expect(state.requests).toBeUndefined();
 });
 
 test("실패한 보고의 next는 실패한 검사의 안내를 검사 순서대로 담는다", () => {

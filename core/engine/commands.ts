@@ -51,6 +51,7 @@ import {
   compareSnapshots,
   snapshotSpec,
   type SpecChanges,
+  type SpecSnapshot,
 } from "./snapshot.ts";
 import { VERSION } from "./version.ts";
 
@@ -58,10 +59,13 @@ export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
 
+// approved는 사용자가 승인한 문서, requested는 앞에서 승인을 요청한 문서와 비교했다는 뜻이다.
+type ChangeBase = "approved" | "requested";
+
 type Review = Omit<SpecSummary, "criteria"> & {
   userChecks: { id: string; then: string[] }[];
   documents: string[];
-  changes: (SpecChanges & { documents: string[] }) | null;
+  changes: (SpecChanges & { base: ChangeBase; documents: string[] }) | null;
   changesReason: string | null;
 };
 
@@ -188,37 +192,66 @@ function changedFilesOf(root: string, state: WorkState) {
   );
 }
 
-// 승인받은 문서의 요약과 지금 문서의 요약을 비교한다. 비교할 요약이 없으면 changes는 null이고 changesReason에 이유를 쓴다.
+// 사용자가 승인한 문서가 있으면 그 문서와 비교한다. 없으면 지금 문서와 내용이 다른 승인 요청 가운데 가장 최근 것과 비교한다.
+// 같은 문서의 요청은 비교 기준이 아니다. 문서를 고치지 않고 다시 보고해도 "바뀐 것 없음"이 나오지 않는다.
+function comparisonBase(
+  state: WorkState,
+  documents: DocumentRef[],
+): {
+  base: ChangeBase;
+  documents: DocumentRef[];
+  snapshot: SpecSnapshot | null;
+} | null {
+  if (state.approval !== null) {
+    const { documents: approved, snapshot } = state.approval;
+    return { base: "approved", documents: approved, snapshot };
+  }
+  const earlier = [...state.requests]
+    .reverse()
+    .find((request) => !sameDocuments(request.documents, documents));
+  if (earlier === undefined) return null;
+  return {
+    base: "requested",
+    documents: earlier.documents,
+    snapshot: earlier.snapshot,
+  };
+}
+
+// 비교할 요약이 없으면 changes는 null이고 changesReason에 이유를 쓴다.
 function describeChanges(
   state: WorkState,
   summary: SpecSummary,
   documents: DocumentRef[],
 ): Pick<Review, "changes" | "changesReason"> {
-  const approved = state.approval;
-  if (approved === null) {
-    return {
-      changes: null,
-      changesReason: "사용자가 승인한 문서가 없다. 처음 승인을 요청한다.",
-    };
-  }
-  if (approved.snapshot === null) {
+  const compared = comparisonBase(state, documents);
+  if (compared === null) {
     return {
       changes: null,
       changesReason:
-        "이전 승인의 기록에 문서의 요약이 없다. 요약을 저장하기 전의 엔진이 쓴 기록이다.",
+        "사용자가 승인한 문서와 앞에서 승인을 요청한 다른 문서가 없다. 처음 승인을 요청하는 문서다.",
     };
   }
+  if (compared.snapshot === null) {
+    return {
+      changes: null,
+      changesReason:
+        compared.base === "approved"
+          ? "이전 승인의 기록에 문서의 요약이 없다. 요약을 저장하기 전의 엔진이 쓴 기록이다."
+          : "앞의 승인 요청 기록에 문서의 요약이 없다. 요약을 저장하기 전의 엔진이 쓴 기록이다.",
+    };
+  }
+  const before = compared.documents;
   const paths = new Set([
-    ...approved.documents.map((document) => document.path),
+    ...before.map((document) => document.path),
     ...documents.map((document) => document.path),
   ]);
   return {
     changes: {
-      ...compareSnapshots(approved.snapshot, snapshotSpec(summary)),
+      base: compared.base,
+      ...compareSnapshots(compared.snapshot, snapshotSpec(summary)),
       documents: [...paths].filter(
         (path) =>
-          approved.documents.find((document) => document.path === path)
-            ?.sha256 !==
+          before.find((document) => document.path === path)?.sha256 !==
           documents.find((document) => document.path === path)?.sha256,
       ),
     },
@@ -490,6 +523,8 @@ export function report(root: string, work: string | undefined) {
   const { stage, checks } = resolveStage(root, state.current);
   const { runs, request } = runChecks(root, state, checks);
   const passed = runs.every((run) => run.passed);
+  // 승인 전에 문서를 고쳤을 때 앞의 요청과 비교하려고 요청한 문서의 요약을 함께 쓴다.
+  const requested = request === null ? null : summarizeSpec(root, state.id);
   const records = withWorkLock(root, state.id, () => {
     if (readWork(root, state.id).nextSeq !== nextSeq) {
       throw new EngineError(
@@ -528,6 +563,7 @@ export function report(root: string, work: string | undefined) {
         type: "approval-requested",
         stage: stage.id,
         documents: request,
+        snapshot: requested === null ? null : snapshotSpec(requested),
       });
     }
     return written;
@@ -653,10 +689,11 @@ export function recordVerification(
 
 export function status(root: string, work: string | undefined) {
   const ids = work === undefined ? listWorks(root) : [work];
-  // 승인한 문서의 요약은 다시 승인을 요청할 때만 쓴다. 상태 출력에서는 뺀다.
+  // 승인과 승인 요청에 저장한 문서의 요약은 바뀐 것을 계산할 때만 쓴다. 상태 출력에서는 뺀다.
   const works = ids.map((id) => {
-    const state = readWork(root, id).state;
-    const approval = state.approval;
+    const state: Partial<WorkState> = { ...readWork(root, id).state };
+    const approval = state.approval ?? null;
+    delete state.requests;
     return {
       ...state,
       approval:
