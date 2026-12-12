@@ -3,7 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckDefinition } from "./definitions.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
-import { RECORD_DIR, type Verdict, type WorkState } from "./record.ts";
+import {
+  RECORD_DIR,
+  type DocumentRef,
+  type Verdict,
+  type WorkState,
+} from "./record.ts";
+import { checkSpec, sameDocuments, type Problem } from "./spec.ts";
 
 const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -12,6 +18,9 @@ const SUMMARY_LIMIT = 4000;
 export const VERIFIER_AGENT = "b58-verifier";
 
 const VERDICTLESS_REPORT_LIMIT = 2;
+const PROBLEM_SUMMARY_LIMIT = 20;
+const ASK_FOR_APPROVAL =
+  "문서의 경로와 요구사항의 요약을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.";
 
 export type CommandRun = {
   id: string;
@@ -39,7 +48,39 @@ export type VerificationRun = {
   next: string;
 };
 
-export type CheckRun = CommandRun | VerificationRun;
+export type SpecFormatRun = {
+  id: string;
+  builtin: "spec-format";
+  passed: boolean;
+  exitCode: null;
+  timedOut: false;
+  error: null;
+  documents: DocumentRef[];
+  problems: Problem[];
+  notChecked: string[];
+  reason: string;
+  next: string;
+};
+
+export type ApprovalStatus = "none" | "waiting" | "approved" | "changed";
+
+export type ApprovalRun = {
+  id: string;
+  builtin: "approval";
+  passed: boolean;
+  exitCode: null;
+  timedOut: false;
+  error: null;
+  status: ApprovalStatus;
+  documents: DocumentRef[];
+  requestedAt: string | null;
+  approvedAt: string | null;
+  reason: string;
+  next: string;
+};
+
+export type CheckRun =
+  CommandRun | VerificationRun | SpecFormatRun | ApprovalRun;
 
 export function readCommandOverrides(
   root: string,
@@ -165,7 +206,113 @@ export function checkVerification(
   };
 }
 
+export function checkSpecFormat(
+  root: string,
+  work: string,
+  id: string,
+): SpecFormatRun {
+  const { documents, problems, notChecked } = checkSpec(root, work);
+  const passed = problems.length === 0;
+  return {
+    id,
+    builtin: "spec-format",
+    passed,
+    exitCode: null,
+    timedOut: false,
+    error: null,
+    documents,
+    problems,
+    notChecked,
+    reason: passed
+      ? "형식 검사가 문제를 찾지 못했다."
+      : `형식 검사가 문제 ${problems.length}개를 찾았다.`,
+    next: passed
+      ? ""
+      : "problems의 문제를 문서에서 고친다. 문제마다 파일과 줄 번호가 있다.",
+  };
+}
+
+export function approvalStatus(
+  state: WorkState,
+  documents: DocumentRef[],
+): ApprovalStatus {
+  const { approval, approvalRequest } = state;
+  if (approval !== null && sameDocuments(approval.documents, documents)) {
+    return "approved";
+  }
+  if (
+    approvalRequest !== null &&
+    sameDocuments(approvalRequest.documents, documents)
+  ) {
+    return "waiting";
+  }
+  return approval === null && approvalRequest === null ? "none" : "changed";
+}
+
+function explainApproval(
+  status: ApprovalStatus,
+  ready: boolean,
+): Pick<ApprovalRun, "reason" | "next"> {
+  if (status === "approved") {
+    return { reason: "사용자가 이 문서를 승인했다.", next: "" };
+  }
+  if (!ready) {
+    return {
+      reason: "다른 검사가 통과하지 않아서 엔진이 승인 요청을 기록하지 않았다.",
+      next: "실패한 다른 검사의 문제를 먼저 고친다.",
+    };
+  }
+  if (status === "waiting") {
+    return {
+      reason: "사용자의 승인을 기다리고 있다.",
+      next: ASK_FOR_APPROVAL,
+    };
+  }
+  return {
+    reason:
+      status === "changed"
+        ? "승인을 요청하거나 받은 뒤에 문서가 바뀌었다. 엔진이 바뀐 문서로 승인 요청을 다시 기록했다. 이전의 승인은 쓸 수 없다."
+        : "사용자가 이 문서를 승인한 기록이 없다. 엔진이 승인 요청을 기록했다.",
+    next: ASK_FOR_APPROVAL,
+  };
+}
+
+export function checkApproval(
+  state: WorkState,
+  id: string,
+  documents: DocumentRef[],
+  ready: boolean,
+): ApprovalRun {
+  const status = approvalStatus(state, documents);
+  return {
+    id,
+    builtin: "approval",
+    passed: status === "approved",
+    exitCode: null,
+    timedOut: false,
+    error: null,
+    status,
+    documents,
+    requestedAt: state.approvalRequest?.at ?? null,
+    approvedAt: state.approval?.at ?? null,
+    ...explainApproval(status, ready),
+  };
+}
+
 export function summarizeOutput(run: CheckRun): unknown {
+  if ("builtin" in run && run.builtin === "spec-format") {
+    const { reason, next, problems } = run;
+    return {
+      reason,
+      next,
+      problemCount: problems.length,
+      problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT),
+    };
+  }
+  if ("builtin" in run && run.builtin === "approval") {
+    const { status, reason, next } = run;
+    return { status, reason, next };
+  }
   if ("builtin" in run) {
     const { verdict, reason, next, source } = run;
     return { verdict, reason, next, source };

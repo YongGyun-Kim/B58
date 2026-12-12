@@ -1,16 +1,22 @@
 import {
+  approvalStatus,
+  checkApproval,
+  checkSpecFormat,
   checkVerification,
   readCommandOverrides,
   runCheck,
   summarizeOutput,
+  type CheckRun,
 } from "./checks.ts";
 import {
   loadChecks,
   loadStages,
+  type BuiltinCheck,
   type CheckDefinition,
   type StageDefinition,
 } from "./definitions.ts";
 import { EngineError } from "./errors.ts";
+import { takeGrant } from "./local.ts";
 import {
   appendEvent,
   listOpenWorks,
@@ -21,9 +27,11 @@ import {
   workExists,
   writeEvidence,
   type CheckRecord,
+  type DocumentRef,
   type Verdict,
   type WorkState,
 } from "./record.ts";
+import { documentPaths, hashDocuments, sameDocuments } from "./spec.ts";
 import { VERSION } from "./version.ts";
 
 export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -77,6 +85,30 @@ function resolveStage(root: string, stageId: string): StageChecks {
   return { stage, checks };
 }
 
+function uses(checks: CheckDefinition[], builtin: BuiltinCheck): boolean {
+  return checks.some(
+    (check) => "builtin" in check && check.builtin === builtin,
+  );
+}
+
+function describeApproval(state: WorkState, documents: DocumentRef[]) {
+  const status = approvalStatus(state, documents);
+  const steps = {
+    none: "문서를 쓴 뒤 b58 report를 실행한다. 형식 검사가 통과하면 엔진이 승인 요청을 기록한다.",
+    changed:
+      "승인을 요청하거나 받은 뒤에 문서가 바뀌었다. b58 report를 다시 실행한다.",
+    waiting:
+      "사용자의 승인을 기다리고 있다. 문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행한다.",
+    approved: "사용자가 문서를 승인했다. b58 report를 실행한다.",
+  };
+  return {
+    status,
+    requestedAt: state.approvalRequest?.at ?? null,
+    approvedAt: state.approval?.at ?? null,
+    next: steps[status],
+  };
+}
+
 export function next(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
   const summary = { id: state.id, title: state.title };
@@ -85,12 +117,19 @@ export function next(root: string, work: string | undefined) {
   }
   const { stage, checks } = resolveStage(root, state.current);
   const last = state.lastReport;
+  const written = hashDocuments(root, state.id);
   return {
     work: summary,
     done: false,
     stage: { id: stage.id, title: stage.title },
     instruction: stage.instruction,
     checks,
+    ...(uses(checks, "spec-format") || written.length > 0
+      ? { documents: documentPaths(state.id) }
+      : {}),
+    ...(uses(checks, "approval")
+      ? { approval: describeApproval(state, written) }
+      : {}),
     lastAttempt: last !== null && last.stage === stage.id ? last : null,
     verification: state.verification,
     after:
@@ -135,6 +174,102 @@ export function start(
   return next(root, work);
 }
 
+function runChecks(
+  root: string,
+  state: WorkState,
+  checks: CheckDefinition[],
+): { runs: CheckRun[]; request: DocumentRef[] | null } {
+  const documents = uses(checks, "approval")
+    ? hashDocuments(root, state.id)
+    : [];
+  const others = new Map<string, CheckRun>();
+  for (const check of checks) {
+    if (!("builtin" in check)) {
+      others.set(check.id, runCheck(root, check.id, check.command));
+    } else if (check.builtin === "verification") {
+      others.set(check.id, checkVerification(state, check.id));
+    } else if (check.builtin === "spec-format") {
+      others.set(check.id, checkSpecFormat(root, state.id, check.id));
+    }
+  }
+  const ready = [...others.values()].every((run) => run.passed);
+  const gate = checks.find(
+    (check) => "builtin" in check && check.builtin === "approval",
+  );
+  const approval =
+    gate === undefined ? null : checkApproval(state, gate.id, documents, ready);
+  const asks = approval?.status === "none" || approval?.status === "changed";
+  return {
+    runs: checks.flatMap((check) => others.get(check.id) ?? approval ?? []),
+    request: ready && asks && documents.length > 0 ? documents : null,
+  };
+}
+
+export function approve(root: string, work: string | undefined) {
+  const { state } = resolveWork(root, work);
+  if (state.current === null) {
+    throw new EngineError(
+      "work-completed",
+      `이미 끝난 작업이다: ${state.id}`,
+      "b58 status로 상태를 확인한다.",
+    );
+  }
+  const { stage, checks } = resolveStage(root, state.current);
+  if (!uses(checks, "approval")) {
+    throw new EngineError(
+      "approval-not-needed",
+      `${stage.title} 단계는 사용자의 승인을 받지 않는다.`,
+      "b58 next로 현재 단계의 지시문을 확인한다.",
+    );
+  }
+  return withWorkLock(root, state.id, () => {
+    const { state: fresh, nextSeq } = readWork(root, state.id);
+    const request = fresh.approvalRequest;
+    const documents = hashDocuments(root, state.id);
+    const result = {
+      work: { id: state.id, title: state.title },
+      stage: { id: stage.id, title: stage.title },
+      approved: true,
+      documents,
+      next: "b58 report를 실행한다.",
+    };
+    if (approvalStatus(fresh, documents) === "approved") return result;
+    const grant = takeGrant(root, state.id);
+    if (request === null || fresh.current !== stage.id) {
+      throw new EngineError(
+        "approval-not-requested",
+        "승인을 요청한 기록이 없다.",
+        "b58 report를 실행한다. 형식 검사가 통과하면 엔진이 승인 요청을 기록한다.",
+      );
+    }
+    if (!sameDocuments(request.documents, documents)) {
+      throw new EngineError(
+        "documents-changed",
+        "승인을 요청한 뒤에 문서가 바뀌었다.",
+        "b58 report를 다시 실행한다. 바뀐 문서를 사용자에게 보여 주고 다시 승인을 요청한 뒤 멈춘다.",
+      );
+    }
+    if (grant === null || grant.request !== request.seq) {
+      throw new EngineError(
+        "approval-not-confirmed",
+        "사용자가 승인 요청 뒤에 직접 입력했다는 기록이 없다. 이 기록은 Claude Code의 훅이 b58 approve 호출을 확인할 때 만든다.",
+        "문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행한다.",
+      );
+    }
+    appendEvent(root, state.id, {
+      seq: nextSeq,
+      at: new Date().toISOString(),
+      type: "stage-approved",
+      stage: stage.id,
+      documents,
+      session: grant.session,
+      prompt: grant.prompt,
+      origin: grant.origin,
+    });
+    return result;
+  });
+}
+
 export function report(root: string, work: string | undefined) {
   const { state, nextSeq } = resolveWork(root, work);
   if (state.current === null) {
@@ -145,11 +280,7 @@ export function report(root: string, work: string | undefined) {
     );
   }
   const { stage, checks } = resolveStage(root, state.current);
-  const runs = checks.map((check) =>
-    "builtin" in check
-      ? checkVerification(state, check.id)
-      : runCheck(root, check.id, check.command),
-  );
+  const { runs, request } = runChecks(root, state, checks);
   const passed = runs.every((run) => run.passed);
   const records = withWorkLock(root, state.id, () => {
     if (readWork(root, state.id).nextSeq !== nextSeq) {
@@ -173,6 +304,15 @@ export function report(root: string, work: string | undefined) {
       passed,
       checks: written,
     });
+    if (request !== null) {
+      appendEvent(root, state.id, {
+        seq: nextSeq + 1,
+        at: new Date().toISOString(),
+        type: "approval-requested",
+        stage: stage.id,
+        documents: request,
+      });
+    }
     return written;
   });
 
@@ -192,9 +332,16 @@ export function report(root: string, work: string | undefined) {
     })),
   };
   if (!passed) {
+    const approval = runs.find(
+      (run) => "builtin" in run && run.builtin === "approval",
+    );
+    const onlyApproval = runs.every((run) => run.passed || run === approval);
     return {
       ...result,
-      next: "실패한 검사가 알려 준 문제를 고친 뒤 b58 report를 다시 실행한다.",
+      next:
+        approval !== undefined && "next" in approval && onlyApproval
+          ? approval.next
+          : "실패한 검사가 알려 준 문제를 고친 뒤 b58 report를 다시 실행한다.",
     };
   }
   const following = readWork(root, state.id).state.current;

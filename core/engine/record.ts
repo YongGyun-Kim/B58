@@ -17,8 +17,13 @@ const LOCK_WAIT_MS = 5000;
 const LOCK_STALE_MS = 60_000;
 const LOCK_RETRY_MS = 50;
 const VERDICTS = ["pass", "issues", "incomplete"] as const;
+const PROMPT_ORIGINS = ["typed", "unmarked"] as const;
 
 export type Verdict = (typeof VERDICTS)[number];
+
+export type PromptOrigin = (typeof PROMPT_ORIGINS)[number];
+
+export type DocumentRef = { path: string; sha256: string };
 
 export type CheckRecord = {
   id: string;
@@ -56,7 +61,31 @@ export type VerificationRecorded = {
   evidence: string;
 };
 
-export type WorkEvent = WorkStarted | StageReported | VerificationRecorded;
+export type ApprovalRequested = {
+  seq: number;
+  at: string;
+  type: "approval-requested";
+  stage: string;
+  documents: DocumentRef[];
+};
+
+export type StageApproved = {
+  seq: number;
+  at: string;
+  type: "stage-approved";
+  stage: string;
+  documents: DocumentRef[];
+  session: string;
+  prompt: string;
+  origin: PromptOrigin;
+};
+
+export type WorkEvent =
+  | WorkStarted
+  | StageReported
+  | VerificationRecorded
+  | ApprovalRequested
+  | StageApproved;
 
 export type StageStatus = "pending" | "active" | "completed";
 
@@ -80,6 +109,18 @@ export type WorkState = {
     evidence: string;
   } | null;
   reportsWithoutVerdict: number;
+  approvalRequest: {
+    seq: number;
+    at: string;
+    stage: string;
+    documents: DocumentRef[];
+  } | null;
+  approval: {
+    at: string;
+    stage: string;
+    documents: DocumentRef[];
+    origin: PromptOrigin;
+  } | null;
 };
 
 function findUp(start: string, name: string): string | null {
@@ -142,6 +183,22 @@ function isVerdict(value: unknown): value is Verdict {
   return VERDICTS.some((verdict) => verdict === value);
 }
 
+function isPromptOrigin(value: unknown): value is PromptOrigin {
+  return PROMPT_ORIGINS.some((origin) => origin === value);
+}
+
+function isDocumentRef(value: unknown): value is DocumentRef {
+  return (
+    isRecord(value) &&
+    typeof value.path === "string" &&
+    typeof value.sha256 === "string"
+  );
+}
+
+function isDocumentList(value: unknown): value is DocumentRef[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isDocumentRef);
+}
+
 function parseEvent(file: string, index: number, line: string): WorkEvent {
   const where = `${index + 1}번째 줄`;
   let data: unknown;
@@ -190,6 +247,25 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       return { seq, at, type, stage, verdict, agent, evidence };
     }
   }
+  if (data.type === "approval-requested") {
+    const { stage, documents } = data;
+    if (typeof stage === "string" && isDocumentList(documents)) {
+      return { seq, at, type: "approval-requested", stage, documents };
+    }
+  }
+  if (data.type === "stage-approved") {
+    const { stage, documents, session, prompt, origin } = data;
+    if (
+      typeof stage === "string" &&
+      isDocumentList(documents) &&
+      typeof session === "string" &&
+      typeof prompt === "string" &&
+      isPromptOrigin(origin)
+    ) {
+      const type = "stage-approved";
+      return { seq, at, type, stage, documents, session, prompt, origin };
+    }
+  }
   throw corrupt(file, `${where}의 형식이 맞지 않는다.`);
 }
 
@@ -212,6 +288,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     lastReport: null,
     verification: null,
     reportsWithoutVerdict: 0,
+    approvalRequest: null,
+    approval: null,
   };
   for (const event of events.slice(1)) {
     if (event.type === "work-started" || event.stage !== state.current) {
@@ -220,6 +298,16 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     if (event.type === "verification-recorded") {
       const { at, stage, verdict, evidence } = event;
       state.verification = { at, stage, verdict, evidence };
+      continue;
+    }
+    if (event.type === "approval-requested") {
+      const { seq, at, stage, documents } = event;
+      state.approvalRequest = { seq, at, stage, documents };
+      continue;
+    }
+    if (event.type === "stage-approved") {
+      const { at, stage, documents, origin } = event;
+      state.approval = { at, stage, documents, origin };
       continue;
     }
     const { at, stage, passed, checks } = event;
@@ -232,6 +320,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       continue;
     }
     state.reportsWithoutVerdict = 0;
+    state.approvalRequest = null;
+    state.approval = null;
     const index = state.stages.findIndex((item) => item.id === stage);
     const done = state.stages[index];
     if (done === undefined)

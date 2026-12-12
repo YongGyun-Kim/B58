@@ -9,7 +9,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { b58, makeProject, useLintCommand, verifierStops } from "./helpers.ts";
+import {
+  b58,
+  makeProject,
+  startDeveloping,
+  useLintCommand,
+  verifierStops,
+} from "./helpers.ts";
 
 let project = "";
 
@@ -31,16 +37,37 @@ test("start는 작업을 만들고 첫 단계의 지시문을 준다", () => {
   );
   expect(code).toBe(0);
   expect(json.work).toEqual({ id: "add-login", title: "로그인" });
+  expect(json.stage.id).toBe("05-requirements");
+  expect(json.instruction).toContain("요구사항 문서");
+  expect(json.checks.map((check: { id: string }) => check.id)).toEqual([
+    "spec-format",
+    "approval",
+  ]);
+  expect(json.documents).toEqual({
+    requirements: "docs/work/add-login/requirements.md",
+    stories: "docs/work/add-login/stories.md",
+  });
+  expect(json.approval.status).toBe("none");
+  expect(json.lastAttempt).toBeNull();
+});
+
+test("요구사항 단계가 끝나면 개발 단계의 지시문을 준다", () => {
+  const approved = startDeveloping(project);
+
+  const { json } = b58(project, "next");
+
+  expect(approved.json.nextStage).toBe("10-develop");
   expect(json.stage.id).toBe("10-develop");
   expect(json.instruction).toContain("구현한다");
   expect(json.checks).toEqual([
     { id: "lint", title: "lint", command: [process.execPath, "fake-lint.mjs"] },
   ]);
-  expect(json.lastAttempt).toBeNull();
+  expect(json.documents.stories).toBe("docs/work/add-login/stories.md");
+  expect(json.approval).toBeUndefined();
 });
 
 test("검사가 실패하면 단계가 넘어가지 않는다", () => {
-  b58(project, "start", "add-login", "--title", "로그인");
+  startDeveloping(project);
   writeFileSync(join(project, "lint-fails"), "");
 
   const first = b58(project, "report");
@@ -57,7 +84,7 @@ test("검사가 실패하면 단계가 넘어가지 않는다", () => {
 });
 
 test("검사가 통과하면 다음 단계로 넘어가고 마지막 단계 뒤에 작업이 끝난다", () => {
-  b58(project, "start", "add-login", "--title", "로그인");
+  startDeveloping(project);
 
   const develop = b58(project, "report");
   expect(develop.code).toBe(0);
@@ -76,7 +103,7 @@ test("검사가 통과하면 다음 단계로 넘어가고 마지막 단계 뒤�
 });
 
 test("증거 파일은 검사 명령의 출력과 종료 코드를 담는다", () => {
-  b58(project, "start", "add-login", "--title", "로그인");
+  startDeveloping(project);
   writeFileSync(join(project, "lint-fails"), "");
 
   const { json } = b58(project, "report");
@@ -91,7 +118,7 @@ test("증거 파일은 검사 명령의 출력과 종료 코드를 담는다", (
 
 test("실행할 수 없는 검사 명령은 실패로 판정한다", () => {
   useLintCommand(project, ["b58-no-such-command"]);
-  b58(project, "start", "add-login", "--title", "로그인");
+  startDeveloping(project);
 
   const { code, json } = b58(project, "report");
 
@@ -103,8 +130,8 @@ test("실행할 수 없는 검사 명령은 실패로 판정한다", () => {
 });
 
 test("열린 작업이 여러 개면 --work 로 지정해야 한다", () => {
-  b58(project, "start", "add-login", "--title", "로그인");
-  b58(project, "start", "fix-typo", "--title", "오타 수정");
+  startDeveloping(project, "add-login");
+  startDeveloping(project, "fix-typo", "오타 수정");
 
   const ambiguous = b58(project, "next");
   const chosen = b58(project, "report", "--work", "fix-typo");
@@ -120,7 +147,7 @@ test("열린 작업이 여러 개면 --work 로 지정해야 한다", () => {
 });
 
 test("하위 폴더에서 실행해도 프로젝트의 기록을 찾는다", () => {
-  b58(project, "start", "add-login", "--title", "로그인");
+  startDeveloping(project);
   const nested = join(project, "apps", "web");
   mkdirSync(nested, { recursive: true });
 
@@ -128,7 +155,7 @@ test("하위 폴더에서 실행해도 프로젝트의 기록을 찾는다", () 
 
   expect(code).toBe(0);
   expect(json.checks[0].evidence).toBe(
-    join(".b58", "work", "add-login", "evidence", "2-lint.json"),
+    join(".b58", "work", "add-login", "evidence", "6-lint.json"),
   );
   expect(existsSync(join(nested, ".b58"))).toBe(false);
 });
@@ -193,7 +220,7 @@ test("사건 기록이 깨지면 명령을 실행하지 않는다", () => {
 });
 
 test("없는 명령과 없는 옵션은 사용법 오류다", () => {
-  expect(b58(project, "approve").json.error.code).toBe("usage");
+  expect(b58(project, "publish").json.error.code).toBe("usage");
   expect(b58(project, "next", "--force").json.error.code).toBe("usage");
   expect(b58(project, "next", "extra").json.error.code).toBe("usage");
 });
@@ -217,7 +244,7 @@ test("설정 파일이 정의되지 않은 검사를 가리키면 오류다", ()
 });
 
 test("오래된 잠금은 지우고 보고를 기록한다", () => {
-  b58(project, "start", "add-login", "--title", "로그인");
+  startDeveloping(project);
   const lock = join(project, ".b58", "work", "add-login", "lock");
   mkdirSync(lock);
   const old = new Date(Date.now() - 5 * 60 * 1000);

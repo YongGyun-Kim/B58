@@ -2,7 +2,11 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 
-export const BUILTIN_CHECKS = ["verification"] as const;
+export const BUILTIN_CHECKS = [
+  "verification",
+  "spec-format",
+  "approval",
+] as const;
 
 export type BuiltinCheck = (typeof BUILTIN_CHECKS)[number];
 
@@ -130,12 +134,17 @@ export function loadStages(
   return stages;
 }
 
-export function stageVerifies(stageId: string): boolean {
+export function stageHasBuiltin(
+  stageId: string,
+  builtin: BuiltinCheck,
+): boolean {
   const checks = loadChecks();
   const stage = loadStages(checks).find((item) => item.id === stageId);
   if (stage === undefined) return false;
   return stage.checks.some((id) => {
     const check = checks.get(id);
-    return check !== undefined && "builtin" in check;
+    return (
+      check !== undefined && "builtin" in check && check.builtin === builtin
+    );
   });
 }

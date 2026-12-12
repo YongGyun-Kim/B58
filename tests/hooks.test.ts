@@ -17,6 +17,7 @@ import {
   hook,
   makeProject,
   run,
+  startDeveloping,
   useLintCommand,
   verifierStops,
 } from "./helpers.ts";
@@ -50,7 +51,7 @@ function stops(extra: object = {}) {
 }
 
 function startWork(id = "add-login"): void {
-  b58(project, "start", id, "--title", "로그인");
+  startDeveloping(project, id);
 }
 
 function reachVerify(id = "add-login"): void {
@@ -63,7 +64,8 @@ function events(id = "add-login"): { type: string; verdict?: string }[] {
   return readFileSync(file, "utf8")
     .trim()
     .split("\n")
-    .map((line) => JSON.parse(line));
+    .map((line) => JSON.parse(line))
+    .filter((event) => event.stage !== "05-requirements");
 }
 
 beforeEach(() => {

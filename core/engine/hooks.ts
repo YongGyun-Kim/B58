@@ -1,9 +1,15 @@
 import { join, relative, resolve, sep } from "node:path";
 import { VERIFIER_AGENT } from "./checks.ts";
 import { recordVerification, WORK_ID } from "./commands.ts";
-import { loadChecks, loadStages, stageVerifies } from "./definitions.ts";
+import { loadChecks, loadStages, stageHasBuiltin } from "./definitions.ts";
 import { isRecord } from "./errors.ts";
-import { isSessionId, readSession, writeSession } from "./local.ts";
+import {
+  clearGrant,
+  isSessionId,
+  readSession,
+  writeGrant,
+  writeSession,
+} from "./local.ts";
 import {
   findRoot,
   listOpenWorks,
@@ -11,8 +17,14 @@ import {
   type Verdict,
   type WorkState,
 } from "./record.ts";
+import { isHostPrompt, transcriptOrigin } from "./turn.ts";
 
-export const HOOK_NAMES = ["pre-tool-use", "stop", "subagent-stop"] as const;
+export const HOOK_NAMES = [
+  "pre-tool-use",
+  "stop",
+  "subagent-stop",
+  "user-prompt-submit",
+] as const;
 
 export type HookName = (typeof HOOK_NAMES)[number];
 
@@ -22,7 +34,7 @@ export type HookResult = { code: 0 | 2; stdout?: string; stderr?: string };
 
 const ALLOW: HookResult = { code: 0 };
 const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-const PROGRESS_COMMANDS = ["start", "next", "report"];
+const PROGRESS_COMMANDS = ["start", "next", "report", "approve"];
 const ENGINE_COMMANDS = [
   ...PROGRESS_COMMANDS,
   "status",
@@ -48,7 +60,11 @@ const DENY_RECORD_SHELL = `${RECORD_DIR}이 들어 있는 셸 명령을 거부�
 const DENY_HOOK_COMMAND =
   "b58 hook 명령은 하네스가 실행한다. 이 호출을 거부했다. 작업을 이어서 하려면 b58 next를 실행한다.";
 const DENY_DELEGATED_PROGRESS =
-  "b58 start, next, report는 메인 세션이 실행한다. 이 호출을 거부했다. 맡은 일의 결과를 정리해서 돌려준다.";
+  "b58 start, next, report, approve는 메인 세션이 실행한다. 이 호출을 거부했다. 맡은 일의 결과를 정리해서 돌려준다.";
+const DENY_APPROVAL =
+  "b58 approve 호출을 거부했다. 승인은 사용자가 승인 요청 뒤에 직접 입력한 턴에서만 기록한다. 이 턴은 그런 턴이 아니다. 문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다.";
+const DENY_HOST_TURN =
+  "b58 approve 호출을 거부했다. Claude Code의 대화 기록에 이 턴을 사람이 시작하지 않았다고 적혀 있다. 문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다.";
 
 function deny(reason: string): HookResult {
   return { code: 2, stderr: reason };
@@ -111,7 +127,50 @@ function rememberSession(root: string, session: string, works: string[]): void {
   const merged = [...new Set([...(known?.works ?? []), ...works])].sort();
   if (known !== null && merged.length === known.works.length) return;
   const blockedAt = known?.blockedAt ?? null;
-  writeSession(root, { session, firstSeenAt, works: merged, blockedAt });
+  const prompts = known?.prompts ?? [];
+  writeSession(root, {
+    session,
+    firstSeenAt,
+    works: merged,
+    blockedAt,
+    prompts,
+  });
+}
+
+function confirmApproval(
+  root: string,
+  input: HookInput,
+  call: EngineCall,
+): string | null {
+  const open = listOpenWorks(root).map((item) => item.state);
+  const [only, ...others] = open;
+  const target =
+    call.work === null
+      ? others.length === 0
+        ? only
+        : undefined
+      : open.find((state) => state.id === call.work);
+  const request = target?.approvalRequest ?? null;
+  if (target === undefined || request === null) return null;
+  clearGrant(root, target.id);
+  const session = input.session_id;
+  const prompt = text(input.prompt_id);
+  if (!isSessionId(session) || prompt === null) return DENY_APPROVAL;
+  const typed = readSession(root, session)?.prompts.find(
+    (item) => item.id === prompt,
+  );
+  if (typed === undefined || typed.at <= request.at) return DENY_APPROVAL;
+  const origin = transcriptOrigin(input.transcript_path, prompt);
+  if (origin === "host") return DENY_HOST_TURN;
+  writeGrant(root, {
+    work: target.id,
+    request: request.seq,
+    session,
+    prompt,
+    origin,
+    at: new Date().toISOString(),
+  });
+  return null;
 }
 
 function preToolUse(input: HookInput): HookResult {
@@ -137,6 +196,10 @@ function preToolUse(input: HookInput): HookResult {
   }
   if (delegated && progress.length > 0) return deny(DENY_DELEGATED_PROGRESS);
   if (RECORD_MENTION.test(command)) return deny(DENY_RECORD_SHELL);
+  for (const call of calls.filter((item) => item.name === "approve")) {
+    const refusal = confirmApproval(place.root, input, call);
+    if (refusal !== null) return deny(refusal);
+  }
   const session = input.session_id;
   if (progress.length > 0 && isSessionId(session)) {
     rememberSession(place.root, session, touchedWorks(place.root, progress));
@@ -175,8 +238,11 @@ function stop(input: HookInput): HookResult {
     ? input.background_tasks
     : [];
   if (tasks.some(isWaitedTask)) return ALLOW;
-  const open = listOpenWorks(place.root).filter((work) =>
-    known.works.includes(work.state.id),
+  const open = listOpenWorks(place.root).filter(
+    ({ state }) =>
+      known.works.includes(state.id) &&
+      state.current !== null &&
+      !stageHasBuiltin(state.current, "approval"),
   );
   if (open.length === 0) return ALLOW;
   const progress = open
@@ -219,7 +285,11 @@ function subagentStop(input: HookInput): HookResult {
   );
   const candidates = listOpenWorks(place.root)
     .map((item) => item.state)
-    .filter((state) => state.current !== null && stageVerifies(state.current));
+    .filter(
+      (state) =>
+        state.current !== null &&
+        stageHasBuiltin(state.current, "verification"),
+    );
   const [only, ...others] = candidates;
   const target =
     work === null
@@ -234,6 +304,31 @@ function subagentStop(input: HookInput): HookResult {
   return ALLOW;
 }
 
+function userPromptSubmit(input: HookInput): HookResult {
+  const place = rootOf(input);
+  const session = input.session_id;
+  const prompt = text(input.prompt);
+  const id = text(input.prompt_id);
+  if (place === null || !isSessionId(session)) return ALLOW;
+  if (prompt === null || id === null || isHostPrompt(prompt)) return ALLOW;
+  if (text(input.agent_id) !== null) return ALLOW;
+  const requested = listOpenWorks(place.root).some(
+    (work) => work.state.approvalRequest !== null,
+  );
+  if (!requested) return ALLOW;
+  const known = readSession(place.root, session);
+  const at = new Date().toISOString();
+  const prompts = (known?.prompts ?? []).filter((item) => item.id !== id);
+  writeSession(place.root, {
+    session,
+    firstSeenAt: known?.firstSeenAt ?? at,
+    works: known?.works ?? [],
+    blockedAt: known?.blockedAt ?? null,
+    prompts: [...prompts, { id, at }],
+  });
+  return ALLOW;
+}
+
 export function isHookName(value: unknown): value is HookName {
   return HOOK_NAMES.some((name) => name === value);
 }
@@ -241,5 +336,6 @@ export function isHookName(value: unknown): value is HookName {
 export function runHook(name: HookName, input: HookInput): HookResult {
   if (name === "pre-tool-use") return preToolUse(input);
   if (name === "stop") return stop(input);
+  if (name === "user-prompt-submit") return userPromptSubmit(input);
   return subagentStop(input);
 }

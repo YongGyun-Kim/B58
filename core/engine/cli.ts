@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { next, report, start, status } from "./commands.ts";
+import { approve, next, report, start, status } from "./commands.ts";
 import { EngineError, isRecord } from "./errors.ts";
 import { HOOK_NAMES, isHookName, runHook } from "./hooks.ts";
 import { init } from "./init.ts";
@@ -16,13 +16,14 @@ const USAGE = `b58 <명령> [옵션]
   start <작업 ID> --title <제목>   작업을 시작하고 첫 단계의 지시문을 출력한다
   next                             현재 단계의 지시문을 출력한다
   report                           현재 단계의 검사를 실행한다. 모두 통과하면 다음 단계로 넘어간다
+  approve                          사용자가 승인한 것을 기록한다. 사용자가 승인 요청 뒤에 입력한 턴에서만 기록한다
   status                           작업의 상태를 출력한다
   init                             프로젝트에 Claude Code 연결부(스킬, 검증 에이전트, 훅 등록)를 쓴다
   hook <이름>                      하네스가 실행하는 훅이다. 표준 입력으로 훅 입력 JSON을 받는다
   update                           최신 릴리스로 엔진을 갱신한다
 
 옵션
-  --work <작업 ID>   next, report, status의 대상 작업. 열린 작업이 하나면 생략한다
+  --work <작업 ID>   next, report, approve, status의 대상 작업. 열린 작업이 하나면 생략한다
   --dir <경로>       프로젝트 폴더. 생략하면 현재 폴더에서 위로 올라가며 ${RECORD_DIR} 폴더를 찾는다.
                      ${RECORD_DIR} 폴더가 없으면 start와 init은 git 저장소의 최상위 폴더에 만든다
   --check            update가 새 버전이 있는지 확인만 한다
@@ -46,6 +47,7 @@ const OPTIONS_BY_COMMAND: Record<string, string[]> = {
   start: ["title", "dir"],
   next: ["work", "dir"],
   report: ["work", "dir"],
+  approve: ["work", "dir"],
   status: ["work", "dir"],
   init: ["dir"],
   hook: [],
@@ -139,6 +141,10 @@ async function main(args: string[]): Promise<number> {
     const result = report(root, values.work);
     print(result);
     return result.passed ? 0 : 1;
+  }
+  if (command === "approve") {
+    print(approve(root, values.work));
+    return 0;
   }
   print(
     command === "next" ? next(root, values.work) : status(root, values.work),
