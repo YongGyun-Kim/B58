@@ -150,6 +150,32 @@ test(
 );
 
 test(
+  "설치한 실행 파일의 init은 안에 담긴 연결부 파일을 쓴다",
+  async () => {
+    const { b58 } = await install("v1");
+    const project = mkdtempSync(join(sandbox, "project-"));
+
+    const result = await run([b58, "init"], project);
+
+    expect(result.code).toBe(0);
+    const source = join(ROOT, "harness", "claude");
+    for (const path of ["skills/b58/SKILL.md", "agents/b58-verifier.md"]) {
+      expect(readFileSync(join(project, ".claude", path), "utf8")).toBe(
+        readFileSync(join(source, path), "utf8"),
+      );
+    }
+    const settings = readFileSync(
+      join(project, ".claude", "settings.json"),
+      "utf8",
+    );
+    expect(JSON.parse(settings).hooks).toEqual(
+      JSON.parse(readFileSync(join(source, "hooks.json"), "utf8")),
+    );
+  },
+  SLOW,
+);
+
+test(
   "update --check는 새 버전이 있는지만 알린다",
   async () => {
     const { b58 } = await install("v1");

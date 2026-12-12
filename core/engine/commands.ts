@@ -1,4 +1,9 @@
-import { readCommandOverrides, runCheck, summarizeOutput } from "./checks.ts";
+import {
+  checkVerification,
+  readCommandOverrides,
+  runCheck,
+  summarizeOutput,
+} from "./checks.ts";
 import {
   loadChecks,
   loadStages,
@@ -8,31 +13,29 @@ import {
 import { EngineError } from "./errors.ts";
 import {
   appendEvent,
-  findRoot,
+  listOpenWorks,
   listWorks,
   readWork,
+  rootForNewRecord,
+  withWorkLock,
   workExists,
   writeEvidence,
   type CheckRecord,
+  type Verdict,
   type WorkState,
 } from "./record.ts";
 import { VERSION } from "./version.ts";
 
-const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
+export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
-type StageChecks = {
-  stage: StageDefinition;
-  checks: (CheckDefinition & { command: string[] })[];
-};
+type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
 
 function resolveWork(
   root: string,
   work: string | undefined,
 ): { state: WorkState; nextSeq: number } {
   if (work !== undefined) return readWork(root, work);
-  const open = listWorks(root)
-    .map((id) => readWork(root, id))
-    .filter((item) => item.state.current !== null);
+  const open = listOpenWorks(root);
   const [only, ...others] = open;
   if (only === undefined) {
     throw new EngineError(
@@ -63,9 +66,10 @@ function resolveStage(root: string, stageId: string): StageChecks {
     );
   }
   const overrides = readCommandOverrides(root, definitions);
-  const checks = stage.checks.flatMap((id) => {
+  const checks = stage.checks.flatMap((id): CheckDefinition[] => {
     const definition = definitions.get(id);
     if (definition === undefined) return [];
+    if ("builtin" in definition) return [definition];
     return [
       { ...definition, command: overrides.get(id) ?? definition.command },
     ];
@@ -86,8 +90,9 @@ export function next(root: string, work: string | undefined) {
     done: false,
     stage: { id: stage.id, title: stage.title },
     instruction: stage.instruction,
-    checks: checks.map(({ id, title, command }) => ({ id, title, command })),
+    checks,
     lastAttempt: last !== null && last.stage === stage.id ? last : null,
+    verification: state.verification,
     after:
       "일을 마치면 b58 report를 실행한다. 엔진이 검사를 실행하고 이 단계의 완료를 판정한다.",
   };
@@ -109,7 +114,7 @@ export function start(
   if (title === undefined || title.trim() === "") {
     throw new EngineError("usage", "작업 제목이 없다.", usage);
   }
-  const root = findRoot(base) ?? base;
+  const root = rootForNewRecord(base);
   if (workExists(root, work)) {
     throw new EngineError(
       "work-exists",
@@ -140,21 +145,35 @@ export function report(root: string, work: string | undefined) {
     );
   }
   const { stage, checks } = resolveStage(root, state.current);
-  const runs = checks.map((check) => runCheck(root, check.id, check.command));
-  const records: CheckRecord[] = runs.map((run) => ({
-    id: run.id,
-    passed: run.passed,
-    exitCode: run.exitCode,
-    evidence: writeEvidence(root, state.id, `${nextSeq}-${run.id}.json`, run),
-  }));
+  const runs = checks.map((check) =>
+    "builtin" in check
+      ? checkVerification(state, check.id)
+      : runCheck(root, check.id, check.command),
+  );
   const passed = runs.every((run) => run.passed);
-  appendEvent(root, state.id, {
-    seq: nextSeq,
-    at: new Date().toISOString(),
-    type: "stage-reported",
-    stage: stage.id,
-    passed,
-    checks: records,
+  const records = withWorkLock(root, state.id, () => {
+    if (readWork(root, state.id).nextSeq !== nextSeq) {
+      throw new EngineError(
+        "record-changed",
+        `검사를 실행하는 동안 작업 ${state.id}의 기록이 바뀌었다.`,
+        "b58 report를 다시 실행한다.",
+      );
+    }
+    const written: CheckRecord[] = runs.map((run) => ({
+      id: run.id,
+      passed: run.passed,
+      exitCode: run.exitCode,
+      evidence: writeEvidence(root, state.id, `${nextSeq}-${run.id}.json`, run),
+    }));
+    appendEvent(root, state.id, {
+      seq: nextSeq,
+      at: new Date().toISOString(),
+      type: "stage-reported",
+      stage: stage.id,
+      passed,
+      checks: written,
+    });
+    return written;
   });
 
   const result = {
@@ -187,6 +206,33 @@ export function report(root: string, work: string | undefined) {
         ? "작업의 모든 단계가 끝났다."
         : "b58 next를 실행해 다음 단계의 지시문을 받는다.",
   };
+}
+
+export function recordVerification(
+  root: string,
+  work: string,
+  verdict: Verdict,
+  agent: string | null,
+  message: string,
+): void {
+  withWorkLock(root, work, () => {
+    const { state, nextSeq } = readWork(root, work);
+    if (state.current === null) return;
+    const evidence = writeEvidence(root, work, `${nextSeq}-verdict.json`, {
+      verdict,
+      agent,
+      message,
+    });
+    appendEvent(root, work, {
+      seq: nextSeq,
+      at: new Date().toISOString(),
+      type: "verification-recorded",
+      stage: state.current,
+      verdict,
+      agent,
+      evidence,
+    });
+  });
 }
 
 export function status(root: string, work: string | undefined) {

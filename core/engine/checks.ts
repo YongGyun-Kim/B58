@@ -3,13 +3,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckDefinition } from "./definitions.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
-import { RECORD_DIR } from "./record.ts";
+import { RECORD_DIR, type Verdict, type WorkState } from "./record.ts";
 
 const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const SUMMARY_LIMIT = 4000;
 
-export type CheckRun = {
+export const VERIFIER_AGENT = "b58-verifier";
+
+const VERDICTLESS_REPORT_LIMIT = 2;
+
+export type CommandRun = {
   id: string;
   command: string[];
   passed: boolean;
@@ -20,6 +24,22 @@ export type CheckRun = {
   stdout: string;
   stderr: string;
 };
+
+export type VerificationRun = {
+  id: string;
+  builtin: "verification";
+  passed: boolean;
+  exitCode: null;
+  timedOut: false;
+  error: null;
+  verdict: Verdict | null;
+  verifiedAt: string | null;
+  source: string | null;
+  reason: string;
+  next: string;
+};
+
+export type CheckRun = CommandRun | VerificationRun;
 
 export function readCommandOverrides(
   root: string,
@@ -44,7 +64,15 @@ export function readCommandOverrides(
   if (data.checks === undefined) return overrides;
   if (!isRecord(data.checks)) throw invalid("checks가 객체가 아니다.");
   for (const [id, value] of Object.entries(data.checks)) {
-    if (!checks.has(id)) throw invalid(`정의되지 않은 검사가 있다: ${id}`);
+    const definition = checks.get(id);
+    if (definition === undefined) {
+      throw invalid(`정의되지 않은 검사가 있다: ${id}`);
+    }
+    if ("builtin" in definition) {
+      throw invalid(
+        `검사 ${id}는 엔진이 직접 판정한다. command로 바꿀 수 없다.`,
+      );
+    }
     if (
       !isRecord(value) ||
       !isStringArray(value.command) ||
@@ -61,7 +89,7 @@ export function runCheck(
   root: string,
   id: string,
   command: string[],
-): CheckRun {
+): CommandRun {
   const [file = "", ...args] = command;
   const startedAt = Date.now();
   const result = spawnSync(file, args, {
@@ -88,7 +116,60 @@ export function runCheck(
   };
 }
 
+function explainVerification(
+  state: WorkState,
+): Pick<VerificationRun, "reason" | "next"> {
+  const verdict = state.verification?.verdict;
+  if (verdict === "pass") {
+    return { reason: "검증 에이전트가 통과로 판정했다.", next: "" };
+  }
+  if (verdict === "issues") {
+    return {
+      reason: "검증 에이전트가 문제를 찾았다.",
+      next: "증거 파일을 읽고 문제를 고친 뒤 새 검증 에이전트에게 넘긴다.",
+    };
+  }
+  const reason =
+    verdict === "incomplete"
+      ? "검증 에이전트의 마지막 답에 판정 줄이 없거나 여러 개다."
+      : "이 단계의 마지막 보고 뒤에 기록된 판정이 없다. 검증 에이전트에게 넘기지 않았거나, 검증 에이전트가 턴 상한에 닿아 판정 없이 멈췄다.";
+  const reports = state.reportsWithoutVerdict + 1;
+  if (reports >= VERDICTLESS_REPORT_LIMIT) {
+    return {
+      reason,
+      next: `판정 없이 실패한 보고가 연속 ${reports}번이다. 검증 에이전트에게 다시 넘기지 않는다. 사용자에게 보고하고 멈춘다.`,
+    };
+  }
+  return {
+    reason,
+    next: `새 검증 에이전트(${VERIFIER_AGENT})에게 한 번만 넘기고, 그 에이전트가 끝난 뒤에 b58 report를 실행한다. 판정 없이 멈춘 에이전트는 이어서 시키지 않는다.`,
+  };
+}
+
+export function checkVerification(
+  state: WorkState,
+  id: string,
+): VerificationRun {
+  const recorded = state.verification;
+  return {
+    id,
+    builtin: "verification",
+    passed: recorded?.verdict === "pass",
+    exitCode: null,
+    timedOut: false,
+    error: null,
+    verdict: recorded?.verdict ?? null,
+    verifiedAt: recorded?.at ?? null,
+    source: recorded?.evidence ?? null,
+    ...explainVerification(state),
+  };
+}
+
 export function summarizeOutput(run: CheckRun): unknown {
+  if ("builtin" in run) {
+    const { verdict, reason, next, source } = run;
+    return { verdict, reason, next, source };
+  }
   const stdout = run.stdout.trim();
   if (stdout.length <= SUMMARY_LIMIT) {
     try {

@@ -1,0 +1,245 @@
+import { join, relative, resolve, sep } from "node:path";
+import { VERIFIER_AGENT } from "./checks.ts";
+import { recordVerification, WORK_ID } from "./commands.ts";
+import { loadChecks, loadStages, stageVerifies } from "./definitions.ts";
+import { isRecord } from "./errors.ts";
+import { isSessionId, readSession, writeSession } from "./local.ts";
+import {
+  findRoot,
+  listOpenWorks,
+  RECORD_DIR,
+  type Verdict,
+  type WorkState,
+} from "./record.ts";
+
+export const HOOK_NAMES = ["pre-tool-use", "stop", "subagent-stop"] as const;
+
+export type HookName = (typeof HOOK_NAMES)[number];
+
+export type HookInput = Record<string, unknown>;
+
+export type HookResult = { code: 0 | 2; stdout?: string; stderr?: string };
+
+const ALLOW: HookResult = { code: 0 };
+const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const PROGRESS_COMMANDS = ["start", "next", "report"];
+const ENGINE_COMMANDS = [
+  ...PROGRESS_COMMANDS,
+  "status",
+  "update",
+  "init",
+  "hook",
+];
+const RECORD_MENTION = /(^|[^A-Za-z0-9_])\.b58(?![A-Za-z0-9_-])/i;
+const ENGINE_WORD =
+  /(?:^|[;&|(`\n])\s*(?:[A-Za-z_]\w*=\S*\s+)*["']?(?:[^\s;&|()'"`]*\/)?b58["']?(?=\s|$)/gi;
+const COMMAND_END = /[;&|\n]/;
+const FINISHED_TASK =
+  /^(completed|failed|killed|stopped|cancell?ed|done|error)/i;
+const NOT_WAITED_TASK_TYPES = ["shell"];
+const VERDICT_LINE = /^판정\s*[:：]\s*(통과|문제\s*있음)\s*\.?$/;
+const WORK_LINE = /^작업\s*[:：]\s*(\S+)$/;
+const WORK_OPTION = "--work";
+const DECORATION = /[*`_]/g;
+const LINE_PREFIX = /^[\s>#-]+/;
+
+const DENY_RECORD_FILE = `${RECORD_DIR} 폴더의 파일은 엔진만 쓴다. 이 호출을 거부했다. 검사 명령을 바꿔야 하면 사용자에게 요청한다. 작업을 이어서 하려면 b58 next를 실행한다.`;
+const DENY_RECORD_SHELL = `${RECORD_DIR}이 들어 있는 셸 명령을 거부했다. 기록을 읽을 때는 Read 도구나 b58 status를 쓴다.`;
+const DENY_HOOK_COMMAND =
+  "b58 hook 명령은 하네스가 실행한다. 이 호출을 거부했다. 작업을 이어서 하려면 b58 next를 실행한다.";
+const DENY_DELEGATED_PROGRESS =
+  "b58 start, next, report는 메인 세션이 실행한다. 이 호출을 거부했다. 맡은 일의 결과를 정리해서 돌려준다.";
+
+function deny(reason: string): HookResult {
+  return { code: 2, stderr: reason };
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function rootOf(input: HookInput): { cwd: string; root: string } | null {
+  const cwd = text(input.cwd) ?? process.cwd();
+  const root = findRoot(cwd);
+  return root === null ? null : { cwd, root };
+}
+
+function isInsideRecord(root: string, cwd: string, target: string): boolean {
+  const record = join(root, RECORD_DIR).toLowerCase();
+  const path = relative(record, resolve(cwd, target).toLowerCase());
+  return path === "" || (path !== ".." && !path.startsWith(`..${sep}`));
+}
+
+export type EngineCall = { name: string; work: string | null };
+
+function namedWork(name: string, words: string[]): string | null {
+  const inline = words.find((word) => word.startsWith(`${WORK_OPTION}=`));
+  const option = words.indexOf(WORK_OPTION);
+  const value =
+    name === "start"
+      ? words[words.indexOf(name) + 1]
+      : (inline?.slice(WORK_OPTION.length + 1) ??
+        (option === -1 ? undefined : words[option + 1]));
+  return value !== undefined && WORK_ID.test(value) ? value : null;
+}
+
+export function engineCalls(command: string): EngineCall[] {
+  const calls: EngineCall[] = [];
+  for (const match of command.matchAll(ENGINE_WORD)) {
+    const rest = command.slice(match.index + match[0].length);
+    const [segment = ""] = rest.split(COMMAND_END);
+    const words = segment.split(/\s+/).map((word) => word.replace(/["']/g, ""));
+    const name = words.find((word) => ENGINE_COMMANDS.includes(word));
+    if (name !== undefined) calls.push({ name, work: namedWork(name, words) });
+  }
+  return calls;
+}
+
+function touchedWorks(root: string, calls: EngineCall[]): string[] {
+  const named = calls.flatMap((call) => call.work ?? []);
+  if (named.length > 0 || calls.some((call) => call.name === "start")) {
+    return named;
+  }
+  const open = listOpenWorks(root);
+  const [only, ...others] = open;
+  return only !== undefined && others.length === 0 ? [only.state.id] : [];
+}
+
+function rememberSession(root: string, session: string, works: string[]): void {
+  const known = readSession(root, session);
+  const firstSeenAt = known?.firstSeenAt ?? new Date().toISOString();
+  const merged = [...new Set([...(known?.works ?? []), ...works])].sort();
+  if (known !== null && merged.length === known.works.length) return;
+  const blockedAt = known?.blockedAt ?? null;
+  writeSession(root, { session, firstSeenAt, works: merged, blockedAt });
+}
+
+function preToolUse(input: HookInput): HookResult {
+  const place = rootOf(input);
+  if (place === null) return ALLOW;
+  const tool = text(input.tool_name);
+  const toolInput = isRecord(input.tool_input) ? input.tool_input : {};
+  if (tool !== null && FILE_TOOLS.includes(tool)) {
+    const target = text(toolInput.file_path) ?? text(toolInput.notebook_path);
+    const guarded =
+      target !== null && isInsideRecord(place.root, place.cwd, target);
+    return guarded ? deny(DENY_RECORD_FILE) : ALLOW;
+  }
+  const command = tool === "Bash" ? text(toolInput.command) : null;
+  if (command === null) return ALLOW;
+  const calls = engineCalls(command);
+  const progress = calls.filter((call) =>
+    PROGRESS_COMMANDS.includes(call.name),
+  );
+  const delegated = text(input.agent_id) !== null;
+  if (calls.some((call) => call.name === "hook")) {
+    return deny(DENY_HOOK_COMMAND);
+  }
+  if (delegated && progress.length > 0) return deny(DENY_DELEGATED_PROGRESS);
+  if (RECORD_MENTION.test(command)) return deny(DENY_RECORD_SHELL);
+  const session = input.session_id;
+  if (progress.length > 0 && isSessionId(session)) {
+    rememberSession(place.root, session, touchedWorks(place.root, progress));
+  }
+  return ALLOW;
+}
+
+function isWaitedTask(task: unknown): boolean {
+  if (!isRecord(task)) return false;
+  const type = text(task.type) ?? "";
+  const status = text(task.status) ?? "";
+  return !NOT_WAITED_TASK_TYPES.includes(type) && !FINISHED_TASK.test(status);
+}
+
+function stopReason(open: WorkState[]): string {
+  const tail =
+    "사용자의 답이 필요하면 무엇이 필요한지 말하고 멈춘다. 맡긴 일을 기다리는 중이면 그렇게 말하고 멈춘다.";
+  const [only, ...others] = open;
+  if (only !== undefined && others.length === 0) {
+    const stages = loadStages(loadChecks());
+    const title = stages.find((stage) => stage.id === only.current)?.title;
+    return `작업 ${only.id}의 ${title ?? only.current} 단계가 끝나지 않았다. 이어서 하려면 b58 next를 실행한다. ${tail}`;
+  }
+  const ids = open.map((work) => work.id).join(", ");
+  return `열린 작업이 ${open.length}개 있다: ${ids}. b58 status로 확인하고 이어서 한다. ${tail}`;
+}
+
+function stop(input: HookInput): HookResult {
+  const place = rootOf(input);
+  const session = input.session_id;
+  if (place === null || !isSessionId(session)) return ALLOW;
+  if (text(input.agent_id) !== null) return ALLOW;
+  const known = readSession(place.root, session);
+  if (known === null) return ALLOW;
+  const tasks = Array.isArray(input.background_tasks)
+    ? input.background_tasks
+    : [];
+  if (tasks.some(isWaitedTask)) return ALLOW;
+  const open = listOpenWorks(place.root).filter((work) =>
+    known.works.includes(work.state.id),
+  );
+  if (open.length === 0) return ALLOW;
+  const progress = open
+    .map(({ state, nextSeq }) => `${state.id}:${nextSeq - 1}`)
+    .join(",");
+  if (input.stop_hook_active === true && known.blockedAt === progress) {
+    return ALLOW;
+  }
+  writeSession(place.root, { ...known, blockedAt: progress });
+  const reason = stopReason(open.map((work) => work.state));
+  return { code: 0, stdout: JSON.stringify({ decision: "block", reason }) };
+}
+
+export function parseVerdict(message: string): {
+  verdict: Verdict;
+  work: string | null;
+} {
+  const lines = message
+    .split("\n")
+    .map((line) =>
+      line.replace(DECORATION, "").replace(LINE_PREFIX, "").trim(),
+    );
+  const verdicts: Verdict[] = lines.flatMap((line) => {
+    const match = VERDICT_LINE.exec(line);
+    if (match === null) return [];
+    return [match[1] === "통과" ? "pass" : "issues"];
+  });
+  const works = lines.flatMap((line) => WORK_LINE.exec(line)?.[1] ?? []);
+  const [only, ...others] = verdicts;
+  const single = only !== undefined && others.length === 0;
+  return { verdict: single ? only : "incomplete", work: works[0] ?? null };
+}
+
+function subagentStop(input: HookInput): HookResult {
+  if (input.agent_type !== VERIFIER_AGENT) return ALLOW;
+  const place = rootOf(input);
+  if (place === null) return ALLOW;
+  const { verdict, work } = parseVerdict(
+    text(input.last_assistant_message) ?? "",
+  );
+  const candidates = listOpenWorks(place.root)
+    .map((item) => item.state)
+    .filter((state) => state.current !== null && stageVerifies(state.current));
+  const [only, ...others] = candidates;
+  const target =
+    work === null
+      ? others.length === 0
+        ? only
+        : undefined
+      : candidates.find((state) => state.id === work);
+  if (target === undefined) return ALLOW;
+  const agent = text(input.agent_id);
+  const message = text(input.last_assistant_message) ?? "";
+  recordVerification(place.root, target.id, verdict, agent, message);
+  return ALLOW;
+}
+
+export function isHookName(value: unknown): value is HookName {
+  return HOOK_NAMES.some((name) => name === value);
+}
+
+export function runHook(name: HookName, input: HookInput): HookResult {
+  if (name === "pre-tool-use") return preToolUse(input);
+  if (name === "stop") return stop(input);
+  return subagentStop(input);
+}

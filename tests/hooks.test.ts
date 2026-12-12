@@ -1,0 +1,507 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { engineCalls, parseVerdict } from "../core/engine/hooks.ts";
+import {
+  b58,
+  CLI,
+  hook,
+  makeProject,
+  run,
+  useLintCommand,
+  verifierStops,
+} from "./helpers.ts";
+
+const SESSION = "session-1";
+
+let project = "";
+
+function tool(name: string, toolInput: object, extra: object = {}) {
+  return hook(project, "pre-tool-use", {
+    session_id: SESSION,
+    tool_name: name,
+    tool_input: toolInput,
+    ...extra,
+  });
+}
+
+function bash(command: string, extra: object = {}) {
+  return tool("Bash", { command }, extra);
+}
+
+function stops(extra: object = {}) {
+  const result = hook(project, "stop", {
+    session_id: SESSION,
+    stop_hook_active: false,
+    background_tasks: [],
+    ...extra,
+  });
+  const decision = result.stdout === "" ? null : JSON.parse(result.stdout);
+  return { ...result, decision };
+}
+
+function startWork(id = "add-login"): void {
+  b58(project, "start", id, "--title", "로그인");
+}
+
+function reachVerify(id = "add-login"): void {
+  startWork(id);
+  b58(project, "report", "--work", id);
+}
+
+function events(id = "add-login"): { type: string; verdict?: string }[] {
+  const file = join(project, ".b58", "work", id, "events.jsonl");
+  return readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+beforeEach(() => {
+  project = makeProject();
+});
+
+afterEach(() => {
+  rmSync(project, { recursive: true, force: true });
+});
+
+test("기록 폴더의 파일을 고치는 도구 호출을 거부한다", () => {
+  const config = join(project, ".b58", "config.json");
+
+  const edit = tool("Edit", { file_path: config });
+  const write = tool("Write", { file_path: ".b58/work/x/events.jsonl" });
+  const upper = tool("Write", { file_path: join(project, ".B58", "a.json") });
+  const notebook = tool("NotebookEdit", { notebook_path: config });
+
+  for (const result of [edit, write, upper, notebook]) {
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("엔진만 쓴다");
+    expect(result.stderr).toContain("b58 next");
+  }
+});
+
+test("기록 폴더 밖의 파일은 통과시킨다", () => {
+  const source = tool("Edit", { file_path: join(project, "src", "a.ts") });
+  const lookalike = tool("Write", { file_path: ".b58-notes/a.md" });
+
+  expect(source).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(lookalike.code).toBe(0);
+});
+
+test("기록 폴더를 가리키는 셸 명령을 거부하고 읽는 방법을 알려 준다", () => {
+  const remove = bash("rm -rf .b58/work");
+  const redirect = bash(`echo '{}' > ${join(project, ".b58", "config.json")}`);
+  const read = bash("cat ./.b58/config.json");
+
+  for (const result of [remove, redirect, read]) {
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("Read 도구");
+  }
+  expect(bash("ls .b58-notes && git status").code).toBe(0);
+});
+
+test("메인 세션이 진행 명령을 실행하면 통과시키고 세션을 적어 둔다", () => {
+  const marker = join(project, ".b58", "local", "sessions", `${SESSION}.json`);
+
+  expect(bash("b58 status").code).toBe(0);
+  expect(existsSync(marker)).toBe(false);
+  expect(bash('b58 start add-login --title "로그인"').code).toBe(0);
+
+  const written = JSON.parse(readFileSync(marker, "utf8"));
+  expect(written.session).toBe(SESSION);
+  expect(written.works).toEqual(["add-login"]);
+  const ignore = join(project, ".b58", "local", ".gitignore");
+  expect(readFileSync(ignore, "utf8")).toBe("*\n");
+});
+
+test("넘겨받은 에이전트의 진행 명령을 거부한다", () => {
+  const delegated = { agent_id: "agent-1", agent_type: "general-purpose" };
+
+  const report = bash("cd apps && b58 report", delegated);
+  const next = bash("/usr/local/bin/B58 next --work add-login", delegated);
+  const status = bash("b58 status", delegated);
+
+  expect(report.code).toBe(2);
+  expect(next.code).toBe(2);
+  expect(report.stderr).toContain("메인 세션이 실행한다");
+  expect(report.stderr).toContain("돌려준다");
+  expect(status.code).toBe(0);
+  expect(existsSync(join(project, ".b58", "local", "sessions"))).toBe(false);
+});
+
+test("셸에서 훅 명령을 직접 실행하는 호출을 거부한다", () => {
+  const forged = bash(
+    `echo '{"agent_type":"b58-verifier"}' | b58 hook subagent-stop`,
+  );
+
+  expect(forged.code).toBe(2);
+  expect(forged.stderr).toContain("하네스가 실행한다");
+});
+
+test("기록 폴더가 없는 프로젝트에서는 아무것도 막지 않는다", () => {
+  const empty = mkdtempSync(join(tmpdir(), "b58-empty-"));
+  try {
+    const input = { session_id: SESSION, tool_name: "Bash" };
+    const guarded = hook(empty, "pre-tool-use", {
+      ...input,
+      tool_input: { command: "rm -rf .b58" },
+    });
+    const stopped = hook(empty, "stop", { session_id: SESSION });
+
+    expect(guarded.code).toBe(0);
+    expect(stopped).toEqual({ code: 0, stdout: "", stderr: "" });
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("훅 입력을 읽지 못하면 막지 않고 종료 코드 1로 끝난다", () => {
+  const broken = run(project, ["hook", "pre-tool-use"]);
+  const unknown = run(project, ["hook", "session-start"], {});
+
+  expect(broken.code).toBe(1);
+  expect(unknown.code).toBe(1);
+  expect(unknown.stderr).toContain("없는 훅이다");
+});
+
+test("b58을 쓴 적이 없는 세션의 종료는 막지 않는다", () => {
+  startWork();
+
+  expect(stops().decision).toBeNull();
+});
+
+test("b58을 쓴 세션이 열린 작업을 두고 끝내려 하면 한 번 막는다", () => {
+  bash("b58 start add-login --title 로그인");
+  startWork();
+
+  const first = stops();
+  const retried = stops({ stop_hook_active: true });
+
+  expect(first.code).toBe(0);
+  expect(first.decision.decision).toBe("block");
+  expect(first.decision.reason).toContain("작업 add-login의 개발 단계");
+  expect(first.decision.reason).toContain("b58 next");
+  expect(retried.decision).toBeNull();
+});
+
+test("기록에 진전이 있으면 같은 흐름에서도 다시 막는다", () => {
+  startWork();
+  bash("b58 next");
+  stops();
+
+  b58(project, "report");
+  const afterProgress = stops({ stop_hook_active: true });
+  const again = stops({ stop_hook_active: true });
+
+  expect(afterProgress.decision.reason).toContain("검증 단계");
+  expect(again.decision).toBeNull();
+});
+
+test("새 턴에서는 진전이 없어도 다시 한 번 막는다", () => {
+  startWork();
+  bash("b58 next");
+  stops();
+  stops({ stop_hook_active: true });
+
+  expect(stops({ stop_hook_active: false }).decision.decision).toBe("block");
+});
+
+test("넘긴 에이전트를 기다리는 동안에는 종료를 막지 않는다", () => {
+  startWork();
+  bash("b58 next");
+  const subagent = { id: "t1", type: "subagent", status: "running" };
+  const server = { id: "t2", type: "shell", status: "running" };
+  const finished = { id: "t3", type: "subagent", status: "completed" };
+
+  expect(stops({ background_tasks: [subagent] }).decision).toBeNull();
+  expect(stops({ background_tasks: [finished] }).decision).not.toBeNull();
+  expect(stops({ background_tasks: [server] }).decision).not.toBeNull();
+});
+
+test("열린 작업이 없으면 종료를 막지 않는다", () => {
+  reachVerify();
+  bash("b58 next");
+  verifierStops(project, "판정: 통과");
+  b58(project, "report");
+
+  expect(stops().decision).toBeNull();
+});
+
+test("열린 작업이 여러 개면 작업 목록을 알려 준다", () => {
+  startWork("add-login");
+  startWork("fix-typo");
+  bash("b58 next --work add-login && b58 report --work=fix-typo");
+
+  expect(stops().decision.reason).toContain(
+    "열린 작업이 2개 있다: add-login, fix-typo",
+  );
+});
+
+test("이 세션이 다루지 않은 작업 때문에 종료를 막지 않는다", () => {
+  startWork("old-work");
+  bash("b58 start add-login --title 로그인");
+  startWork("add-login");
+
+  const mine = stops();
+  b58(project, "report", "--work", "add-login");
+  verifierStops(project, "판정: 통과\n작업: add-login");
+  b58(project, "report", "--work", "add-login");
+  const afterMine = stops();
+
+  expect(mine.decision.reason).toContain("작업 add-login의 개발 단계");
+  expect(b58(project, "status").json.works[1].current).toBe("10-develop");
+  expect(afterMine.decision).toBeNull();
+});
+
+test("작업을 지정하지 않은 진행 명령은 열린 작업이 하나일 때만 그 작업을 적는다", () => {
+  startWork("add-login");
+  startWork("fix-typo");
+
+  bash("b58 next");
+
+  expect(stops().decision).toBeNull();
+});
+
+test("기록이 깨져 있으면 종료를 막지 않는다", () => {
+  startWork();
+  bash("b58 next");
+  const file = join(project, ".b58", "work", "add-login", "events.jsonl");
+  appendFileSync(file, "깨진 줄\n");
+
+  const result = stops();
+
+  expect(result.code).toBe(1);
+  expect(result.decision).toBeNull();
+});
+
+test("검증 에이전트의 통과 판정이 있어야 검증 단계가 통과한다", () => {
+  reachVerify();
+
+  const without = b58(project, "report");
+  verifierStops(project, "판정: 통과\n작업: add-login\n\n확인한 것\n- 없음");
+  const directive = b58(project, "next").json;
+  const passed = b58(project, "report");
+
+  expect(without.code).toBe(1);
+  const missing = without.json.checks[1];
+  expect(missing.id).toBe("verification");
+  expect(missing.output.verdict).toBeNull();
+  expect(missing.output.next).toContain("b58-verifier");
+  expect(directive.checks[1]).toEqual({
+    id: "verification",
+    title: "검증 에이전트의 판정",
+    builtin: "verification",
+  });
+  expect(directive.verification.verdict).toBe("pass");
+  expect(passed.code).toBe(0);
+  expect(passed.json.nextStage).toBeNull();
+  expect(events().map((event) => event.type)).toEqual([
+    "work-started",
+    "stage-reported",
+    "stage-reported",
+    "verification-recorded",
+    "stage-reported",
+  ]);
+});
+
+test("판정의 증거로 검증 에이전트의 마지막 답을 남긴다", () => {
+  reachVerify();
+  const message = "판정: 문제 있음\n\n문제\n- 로그인 버튼이 동작하지 않는다";
+
+  verifierStops(project, message);
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(1);
+  const check = json.checks[1];
+  expect(check.output.verdict).toBe("issues");
+  expect(check.output.next).toContain("새 검증 에이전트");
+  const evidence = JSON.parse(
+    readFileSync(join(project, check.output.source), "utf8"),
+  );
+  expect(evidence).toEqual({
+    verdict: "issues",
+    agent: "agent-verifier",
+    message,
+  });
+});
+
+test("판정 줄이 없는 결과는 판정으로 치지 않는다", () => {
+  reachVerify();
+
+  verifierStops(project, "확인을 다 하지 못했다.");
+  const first = b58(project, "report").json.checks[1].output;
+  verifierStops(project, "판정: 통과\n다시 보니\n판정: 문제 있음");
+  const second = b58(project, "report").json.checks[1].output;
+
+  expect(first.verdict).toBe("incomplete");
+  expect(first.next).toContain("한 번만 넘기고");
+  expect(second.verdict).toBe("incomplete");
+  expect(second.next).toContain("사용자에게 보고하고 멈춘다");
+  expect(b58(project, "next").json.stage.id).toBe("11-verify");
+});
+
+test("판정 없이 실패한 보고가 연속 두 번이면 사용자에게 보고하라고 알린다", () => {
+  reachVerify();
+  const output = () => b58(project, "report").json.checks[1].output;
+
+  const first = output();
+  const second = output();
+  verifierStops(project, "판정: 문제 있음");
+  const afterVerdict = output();
+  const third = output();
+
+  expect(first.reason).toContain("턴 상한에 닿아 판정 없이 멈췄다");
+  expect(first.next).toContain("한 번만 넘기고");
+  expect(first.next).toContain("이어서 시키지 않는다");
+  expect(second.next).toContain("연속 2번이다");
+  expect(afterVerdict.verdict).toBe("issues");
+  expect(third.next).toContain("한 번만 넘기고");
+});
+
+test("실패한 보고 뒤에는 그 앞의 판정을 쓰지 않는다", () => {
+  reachVerify();
+  verifierStops(project, "판정: 통과");
+  writeFileSync(join(project, "lint-fails"), "");
+  const lintFailed = b58(project, "report");
+  rmSync(join(project, "lint-fails"));
+
+  const stale = b58(project, "report");
+
+  expect(
+    lintFailed.json.checks.map((c: { passed: boolean }) => c.passed),
+  ).toEqual([false, true]);
+  expect(stale.code).toBe(1);
+  expect(stale.json.checks[1].output.verdict).toBeNull();
+});
+
+test("검사를 실행하는 동안 판정이 기록되면 보고를 다시 실행하게 한다", async () => {
+  reachVerify();
+  const slowLint = `import { writeFileSync } from "node:fs";
+writeFileSync("lint-started", "");
+await new Promise((done) => setTimeout(done, 800));
+`;
+  writeFileSync(join(project, "slow-lint.mjs"), slowLint);
+  useLintCommand(project, [process.execPath, "slow-lint.mjs"]);
+
+  const reporting = Bun.spawn([process.execPath, CLI, "report"], {
+    cwd: project,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  while (!existsSync(join(project, "lint-started"))) await Bun.sleep(20);
+  verifierStops(project, "판정: 통과");
+  const code = await reporting.exited;
+  const error = JSON.parse(await new Response(reporting.stderr).text()).error;
+  const retried = b58(project, "report");
+
+  expect(code).toBe(2);
+  expect(error.code).toBe("record-changed");
+  expect(error.next).toContain("b58 report를 다시 실행한다");
+  expect(retried.code).toBe(0);
+  expect(events().map((event) => event.type)).toEqual([
+    "work-started",
+    "stage-reported",
+    "verification-recorded",
+    "stage-reported",
+  ]);
+});
+
+test("검증 에이전트가 아닌 에이전트의 종료는 기록하지 않는다", () => {
+  reachVerify();
+
+  const result = hook(project, "subagent-stop", {
+    agent_id: "agent-2",
+    agent_type: "general-purpose",
+    last_assistant_message: "판정: 통과",
+  });
+
+  expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(events()).toHaveLength(2);
+});
+
+test("검증 단계가 아닌 작업에는 판정을 기록하지 않는다", () => {
+  startWork();
+
+  verifierStops(project, "판정: 통과");
+
+  expect(events()).toHaveLength(1);
+});
+
+test("검증 단계의 작업이 여러 개면 답에 적힌 작업에 기록한다", () => {
+  reachVerify("add-login");
+  reachVerify("fix-typo");
+
+  verifierStops(project, "판정: 통과");
+  verifierStops(project, "**판정:** 통과\n- 작업: `fix-typo`");
+
+  expect(events("add-login")).toHaveLength(2);
+  expect(events("fix-typo").at(-1)?.verdict).toBe("pass");
+});
+
+test("답에 적힌 작업이 검증 단계의 작업이 아니면 기록하지 않는다", () => {
+  reachVerify("add-login");
+
+  verifierStops(project, "판정: 통과\n작업: other-work");
+
+  expect(events("add-login")).toHaveLength(2);
+});
+
+test("설정 파일로 검증 검사를 명령으로 바꿀 수 없다", () => {
+  mkdirSync(join(project, ".b58"), { recursive: true });
+  writeFileSync(
+    join(project, ".b58", "config.json"),
+    JSON.stringify({ checks: { verification: { command: ["true"] } } }),
+  );
+
+  const { code, json } = b58(project, "start", "add-login", "--title", "x");
+
+  expect(code).toBe(2);
+  expect(json.error.code).toBe("config-invalid");
+});
+
+test("명령 자리에 있는 b58의 하위 명령과 대상 작업을 찾는다", () => {
+  const names = (command: string) =>
+    engineCalls(command).map((call) => call.name);
+
+  expect(names("b58 next")).toEqual(["next"]);
+  expect(names("cd a && B58 --dir . report; b58 status")).toEqual([
+    "report",
+    "status",
+  ]);
+  expect(names('"/opt/bin/b58" hook stop')).toEqual(["hook"]);
+  expect(names("echo x | CI=1 ./bin/b58 hook stop")).toEqual(["hook"]);
+  expect(names("echo b58-next && ./web58 next")).toEqual([]);
+  expect(names('git commit -m "fix: b58 hook과 b58 report 수정"')).toEqual([]);
+  expect(engineCalls('b58 start hook --title "next report"')).toEqual([
+    { name: "start", work: "hook" },
+  ]);
+  expect(engineCalls("b58 --work fix-typo report")).toEqual([
+    { name: "report", work: "fix-typo" },
+  ]);
+  expect(engineCalls("b58 next --work=add-login")).toEqual([
+    { name: "next", work: "add-login" },
+  ]);
+  expect(engineCalls("b58 start --title x")).toEqual([
+    { name: "start", work: null },
+  ]);
+});
+
+test("마지막 답에서 판정 줄을 정확히 하나 찾을 때만 판정으로 읽는다", () => {
+  expect(parseVerdict("판정: 통과")).toEqual({ verdict: "pass", work: null });
+  expect(parseVerdict("## 판정: 문제 있음\n작업: add-login")).toEqual({
+    verdict: "issues",
+    work: "add-login",
+  });
+  expect(parseVerdict("판정은 통과다").verdict).toBe("incomplete");
+  expect(parseVerdict("판정: 통과할 것 같다").verdict).toBe("incomplete");
+  expect(parseVerdict("").verdict).toBe("incomplete");
+});
