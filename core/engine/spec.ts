@@ -30,9 +30,18 @@ const SOURCES = ["요청", "답"];
 const RESEARCH_BASIS = "조사";
 const BASES = ["목적", "제약", RESEARCH_BASIS, WEAK_BASIS];
 const DECISION_FIELDS = ["이유", "근거", "버린 선택지"];
-// 조사한 근거에는 본 것이 있어야 한다. 주소, 백틱으로 쓴 이름, 확장자가 있는 파일 이름 중 하나를 찾는다.
-const SOURCE_REFERENCE =
-  /https?:\/\/\S+|`[^`]+`|[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4}(?![\w])/;
+// 조사한 근거에는 본 것이 있어야 한다. 주소, 백틱으로 쓴 이름, "/"가 든 경로, 확장자가 있는 파일 이름 중 하나를 찾는다.
+// 경로와 파일 이름에는 한글을 쓸 수 있다. 경로에는 글자가 하나 이상 있어야 한다("1/2"는 경로가 아니다).
+// 확장자는 영문자로 시작하는 2자에서 5자다. "e.g."와 "1.x"는 파일 이름으로 보지 않는다.
+const SOURCE_REFERENCE = new RegExp(
+  [
+    String.raw`https?:\/\/\S+`,
+    "`[^`]+`",
+    String.raw`(?=[\p{L}\p{N}_.\/-]*\p{L})[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+)+`,
+    String.raw`[\p{L}\p{N}_-]+\.[A-Za-z][A-Za-z0-9]{1,4}(?![A-Za-z0-9])`,
+  ].join("|"),
+  "u",
+);
 const BLOCK_FIELDS: Record<string, { kind: string; fields: string[] }> = {
   CN: {
     kind: "제약",
@@ -172,6 +181,16 @@ export type Decision = {
 
 export type Requirement = { id: string; text: string; sources: string[] };
 
+export type Story = {
+  id: string;
+  text: string;
+  requirements: string[];
+  priority: string;
+};
+
+// CN, ET 블록의 칸이다. 칸의 이름을 열쇠로, 값을 문자열로 둔다.
+export type Block = { id: string; fields: Record<string, string> };
+
 export type SpecSummary = {
   size: Size;
   purpose: string;
@@ -188,6 +207,9 @@ export type SpecSummary = {
   criteria: Criterion[];
   assumptions: { id: string; text: string }[];
   openItems: { id: string; text: string; excluded: string }[];
+  terms: string[];
+  stories: Story[];
+  blocks: Block[];
 };
 
 type Line = { number: number; text: string };
@@ -198,7 +220,10 @@ type Avoided = { word: string; term: string; pattern: RegExp };
 type Sentence = { line: number; text: string };
 type Item = { id: string; line: number; text: string; nested: Line[] };
 type Steps = Pick<Criterion, "given" | "when" | "then" | "method">;
-type Requirements = Omit<SpecSummary, "size" | "methods" | "criteria"> & {
+type Requirements = Omit<
+  SpecSummary,
+  "size" | "methods" | "criteria" | "stories"
+> & {
   size: Size | null;
   ids: Set<string>;
   criteria: Criterion[];
@@ -247,7 +272,11 @@ function readLines(file: string): Line[] {
         fenced = !fenced;
         return;
       }
-      if (!fenced) lines.push({ number: index + 1, text });
+      // 줄 앞의 탭은 공백 네 칸으로 읽는다. 탭으로 들여 쓴 칸도 들여쓰기로 읽힌다.
+      const expanded = text.replace(/^[ \t]+/, (indent) =>
+        indent.replaceAll("\t", "    "),
+      );
+      if (!fenced) lines.push({ number: index + 1, text: expanded });
     });
   return lines;
 }
@@ -397,12 +426,31 @@ function reportDuplicates(
   }
 }
 
+// 값이 한 줄인 칸(근거, 판정 방법, 우선순위, 종류)이다. 값을 다음 줄에 들여 쓰면 선택지 검사를 건너뛰므로 문제로 알린다.
+function checkInline(
+  field: Field | undefined,
+  name: string,
+  rule: string,
+  report: Report,
+): boolean {
+  if (field === undefined || field.value !== "" || field.items.length === 0) {
+    return true;
+  }
+  report(
+    field.line,
+    rule,
+    `"${name}"의 값은 같은 줄에 쓴다. "- ${name}: 값" 형식으로 쓰고 다음 줄에 들여 쓰지 않는다.`,
+  );
+  return false;
+}
+
 function checkChoice(
   field: Field | undefined,
   name: string,
   choices: string[],
   report: Report,
 ): void {
+  if (!checkInline(field, name, "블록", report)) return;
   if (
     field !== undefined &&
     field.value !== "" &&
@@ -425,13 +473,21 @@ function numberedItems(
   const groups: { head: Line; nested: Line[] }[] = [];
   for (const line of section.body) {
     const top = TOP_ITEM.exec(line.text);
+    const group = groups.at(-1);
     if (top !== null) {
       groups.push({
         head: { number: line.number, text: top[1] ?? "" },
         nested: [],
       });
-    } else if (NESTED_LINE.test(line.text)) {
-      groups.at(-1)?.nested.push(line);
+    } else if (NESTED_LINE.test(line.text) && group !== undefined) {
+      group.nested.push(line);
+    } else if (line.text.trim() !== "" && !EMPTY_MARK.test(line.text.trim())) {
+      // "* FR1.", "1. FR1.", " - FR1."처럼 쓴 줄은 항목으로 읽지 않는다. 버리지 않고 알린다.
+      report(
+        line.number,
+        "형식",
+        `"${section.title}"의 항목은 "${example}" 형식으로 한 줄에 하나씩 쓴다. 줄 맨 앞에 "- "를 쓴다.`,
+      );
     }
   }
   const found: Item[] = [];
@@ -571,7 +627,7 @@ function checkBlock(
   section: Section,
   sentences: Sentence[],
   report: Report,
-): Criterion | null {
+): { criterion: Criterion; block: Block } | null {
   const prefix = section.title.replace(/\d+$/, "");
   const rule = BLOCK_FIELDS[prefix];
   if (rule === undefined) return null;
@@ -586,6 +642,7 @@ function checkBlock(
     }
   }
   const kind = fields.get("종류");
+  checkInline(kind, "종류", "블록", report);
   if (kind !== undefined && kind.value !== "" && kind.value !== rule.kind) {
     report(kind.line, "블록", `${section.title}의 종류는 "${rule.kind}"다.`);
   }
@@ -614,12 +671,20 @@ function checkBlock(
     );
   }
   return {
-    id: section.title,
-    requirements: [section.title],
-    method: fields.get("판정 방법")?.value ?? "",
-    given: [],
-    when: [],
-    then: body === undefined || body.value === "" ? [] : [body.value],
+    criterion: {
+      id: section.title,
+      requirements: [section.title],
+      method: fields.get("판정 방법")?.value ?? "",
+      given: [],
+      when: [],
+      then: body === undefined || body.value === "" ? [] : [body.value],
+    },
+    block: {
+      id: section.title,
+      fields: Object.fromEntries(
+        [...fields].map(([name, field]) => [name, fieldText(field)]),
+      ),
+    },
   };
 }
 
@@ -637,6 +702,7 @@ function readDecision(item: Item, report: Report): Decision {
     }
   }
   const basis = fields.get("근거");
+  checkInline(basis, "근거", "결정", report);
   if (
     basis !== undefined &&
     basis.value !== "" &&
@@ -657,7 +723,7 @@ function readDecision(item: Item, report: Report): Decision {
     report(
       reason.line,
       "결정",
-      `${item.id}의 근거가 조사다. "이유"에 본 파일의 경로나 주소를 쓴다. 본 것이 없으면 근거를 ${WEAK_BASIS}으로 바꾼다.`,
+      `${item.id}의 근거가 조사다. "이유"에 본 파일의 경로나 주소를 쓴다. 확장자도 "/"도 없는 이름은 \`Makefile\`처럼 백틱으로 감싼다. 본 것이 없으면 근거를 ${WEAK_BASIS}으로 바꾼다.`,
     );
   }
   return {
@@ -811,6 +877,11 @@ function readRequirements(
     counts: { functional: 0, nonFunctional: 0, constraints: 0, others: 0 },
     assumptions: [],
     openItems: [],
+    terms: (byTitle.get("용어")?.body ?? []).flatMap((line) => {
+      const text = line.text.trim().replace(/^-\s+/, "");
+      return text === "" || EMPTY_MARK.test(text) ? [] : [text];
+    }),
+    blocks: [],
     ids: new Set(),
     criteria: [],
     blockCriteria: [],
@@ -831,8 +902,30 @@ function readRequirements(
 
   const requirements = byTitle.get("요구사항");
   if (requirements !== undefined) {
-    const parts = split(requirements.body, 3).sections;
-    const named = new Map(parts.map((part) => [part.title, part]));
+    const { head: intro, sections: all } = split(requirements.body, 3);
+    const stray = intro.find((line) => line.text.trim() !== "");
+    if (stray !== undefined) {
+      report(
+        stray.number,
+        "형식",
+        `"## 요구사항" 바로 아래에는 항목을 쓰지 않는다. 항목은 "### ${FUNCTIONAL}", "### ${NON_FUNCTIONAL}", 블록 제목 아래에 쓴다.`,
+      );
+    }
+    // 같은 제목의 하위 섹션이 다시 나오면 알리고 앞의 것만 읽는다.
+    const named = new Map<string, Section>();
+    const parts: Section[] = [];
+    for (const part of all) {
+      if (named.has(part.title)) {
+        report(
+          part.line,
+          "섹션",
+          `하위 섹션이 두 번 나온다: "### ${part.title}". 항목을 한 섹션에 모아서 쓴다.`,
+        );
+        continue;
+      }
+      named.set(part.title, part);
+      parts.push(part);
+    }
     for (const name of [FUNCTIONAL, NON_FUNCTIONAL]) {
       if (!named.has(name)) {
         report(
@@ -929,8 +1022,11 @@ function readRequirements(
         continue;
       }
       ids.push({ id: part.title, line: part.line });
-      const criterion = checkBlock(part, sentences, report);
-      if (criterion !== null) result.blockCriteria.push(criterion);
+      const checked = checkBlock(part, sentences, report);
+      if (checked !== null) {
+        result.blockCriteria.push(checked.criterion);
+        result.blocks.push(checked.block);
+      }
     }
     result.counts = {
       functional: frs.length,
@@ -1040,10 +1136,11 @@ function readStories(
   requirements: Set<string>,
   avoided: Avoided[],
   report: Report,
-): Criterion[] {
+): { criteria: Criterion[]; stories: Story[] } {
   const ids: { id: string; line: number }[] = [];
   const sentences: Sentence[] = [];
   const criteria: Criterion[] = [];
+  const stories: Story[] = [];
   const referenced = new Set<string>();
   const { head, sections } = split(lines, 2);
   if (!head.some((line) => headingOf(line)?.level === 1)) {
@@ -1093,6 +1190,12 @@ function readStories(
         `${section.title}의 "요구사항" 줄에 FR이나 NFR의 ID가 없다.`,
       );
     }
+    stories.push({
+      id: section.title,
+      text: fieldText(sentence),
+      requirements: named,
+      priority: fieldText(fields.get("우선순위")),
+    });
     for (const id of named) {
       referenced.add(id);
       if (!requirements.has(id)) {
@@ -1128,7 +1231,7 @@ function readStories(
   }
   reportDuplicates(ids, report);
   lint(sentences, avoided, report);
-  return criteria;
+  return { criteria, stories };
 }
 
 function inspect(
@@ -1139,6 +1242,7 @@ function inspect(
   problems: Problem[];
   requirements: Requirements | null;
   criteria: Criterion[];
+  stories: Story[];
 } {
   const paths = documentPaths(work);
   const problems: Problem[] = [];
@@ -1151,6 +1255,7 @@ function inspect(
   const storiesWritten = existsSync(join(root, paths.stories));
   let requirements: Requirements | null = null;
   let criteria: Criterion[] = [];
+  let stories: Story[] = [];
   if (existsSync(join(root, paths.requirements))) {
     requirements = readRequirements(
       readLines(join(root, paths.requirements)),
@@ -1167,12 +1272,12 @@ function inspect(
         );
       }
     } else if (requirements.size === "보통" && storiesWritten) {
-      criteria = readStories(
+      ({ criteria, stories } = readStories(
         readLines(join(root, paths.stories)),
         requirements.ids,
         avoided,
         reporter(paths.stories),
-      );
+      ));
     } else if (requirements.size === "보통") {
       reporter(paths.stories)(
         1,
@@ -1194,6 +1299,7 @@ function inspect(
     problems,
     requirements,
     criteria,
+    stories,
   };
 }
 
@@ -1203,7 +1309,7 @@ export function checkSpec(root: string, work: string): SpecResult {
 }
 
 export function summarizeSpec(root: string, work: string): SpecSummary | null {
-  const { problems, requirements, criteria } = inspect(root, work);
+  const { problems, requirements, criteria, stories } = inspect(root, work);
   if (
     problems.length > 0 ||
     requirements === null ||
@@ -1228,5 +1334,8 @@ export function summarizeSpec(root: string, work: string): SpecSummary | null {
     criteria,
     assumptions: requirements.assumptions,
     openItems: requirements.openItems,
+    terms: requirements.terms,
+    stories,
+    blocks: requirements.blocks,
   };
 }

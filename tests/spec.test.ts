@@ -898,6 +898,9 @@ test("크기가 작음인 문서의 요약은 요구사항마다 기준을 하�
         excluded: "로그인 실패 횟수에 따른 계정 잠금",
       },
     ],
+    terms: [],
+    stories: [],
+    blocks: [],
   });
 });
 
@@ -950,6 +953,27 @@ test("크기가 보통인 문서의 요약은 인수 기준과 블록을 기준�
       },
     ],
   });
+  expect(summary?.stories).toEqual([
+    {
+      id: "US1.1",
+      text: "사용자로서, 비밀번호로 로그인하기를 원한다. 그래야 사용자가 자기 정보를 본다.",
+      requirements: ["FR1", "NFR1"],
+      priority: "필수",
+    },
+  ]);
+  expect(summary?.blocks).toEqual([
+    {
+      id: "CN1",
+      fields: {
+        종류: "제약",
+        내용: "시스템은 로그인 화면을 사내 디자인 지침의 색으로 표시한다.",
+        출처: "디자인 팀",
+        근거: "다른 화면과 맞춘다.",
+        "판정 방법": "사용자 확인",
+        우선순위: "필수",
+      },
+    },
+  ]);
   expect(summary?.criteria).toEqual([
     {
       id: "AC1.1.1",
@@ -1004,4 +1028,132 @@ test("형식 검사가 문제를 찾으면 요약을 만들지 않는다", () =>
 
   writeSpec(project, WORK, SMALL_REQUIREMENTS);
   expect(summarizeSpec(project, WORK)).toBeNull();
+});
+
+test("요구사항 섹션에서 정해진 자리 밖에 쓴 항목은 형식 문제다", () => {
+  const extra = "사용자가 로그아웃을 요청하면, 시스템은 세션을 지운다. [요청]";
+  const twice = checkSmall(
+    SMALL_REQUIREMENTS.replace(
+      "\n\n### 비기능 요구사항",
+      `\n\n### 기능 요구사항\n\n${smallRequirement(3)}\n\n### 비기능 요구사항`,
+    ),
+  );
+  const twiceNonFunctional = checkSmall(
+    SMALL_REQUIREMENTS.replace(
+      "### 비기능 요구사항\n\n없음",
+      "### 비기능 요구사항\n\n없음\n\n### 비기능 요구사항\n\n없음",
+    ),
+  );
+  const markers = ["* FR3.", "1. FR3.", " - FR3."].map((marker) =>
+    check(REQUIREMENTS.replace(FR1, `${FR1}\n${marker} ${extra}`)),
+  );
+  const beforeSubsection = check(
+    REQUIREMENTS.replace(
+      "## 요구사항\n\n### 기능 요구사항",
+      `## 요구사항\n\n- FR7. ${extra}\n\n### 기능 요구사항`,
+    ),
+  );
+
+  for (const problems of [twice, twiceNonFunctional]) {
+    expect(problems.map(({ rule }) => rule)).toContain("섹션");
+    expect(messages(problems).join("\n")).toContain("두 번 나온다");
+  }
+  for (const problems of markers) {
+    expect(problems.map(({ rule, line }) => [rule, line])).toContainEqual([
+      "형식",
+      18,
+    ]);
+  }
+  expect(beforeSubsection.map(({ rule }) => rule)).toContain("형식");
+  expect(messages(beforeSubsection).join("\n")).toContain("### 기능 요구사항");
+});
+
+test("값이 한 줄인 칸은 값을 같은 줄에 써야 한다", () => {
+  const nested = (requirements: string, stories: string | null = STORIES) =>
+    messages(check(requirements, stories)).join("\n");
+  const block = (field: string, value: string) =>
+    withBlock(
+      REQUIREMENTS,
+      "### CN1\n\n- 종류: 제약\n- 내용: 시스템은 세션을 쿠키에 저장한다.\n- 출처: 기존 시스템\n- 근거: 기존 시스템과 맞춘다.\n- 판정 방법: 실행 확인\n- 우선순위: 필수".replace(
+        new RegExp(`- ${field}: .*`),
+        `- ${field}:\n  - ${value}`,
+      ),
+    );
+
+  expect(
+    nested(
+      withDecision(
+        REQUIREMENTS,
+        DECISION.replace("  - 근거: 시작값", "  - 근거:\n    - 아무 말"),
+      ),
+    ),
+  ).toContain('"근거"의 값은 같은 줄에 쓴다');
+  for (const [field, value] of [
+    ["판정 방법", "자동 테스트"],
+    ["우선순위", "아무거나"],
+    ["종류", "제약"],
+  ] as const) {
+    expect([field, nested(block(field, value))]).toEqual([
+      field,
+      expect.stringContaining(`"${field}"의 값은 같은 줄에 쓴다`),
+    ]);
+  }
+  expect(
+    nested(
+      REQUIREMENTS,
+      STORIES.replace("- 우선순위: 필수", "- 우선순위:\n  - 필수"),
+    ),
+  ).toContain('"우선순위"의 값은 같은 줄에 쓴다');
+  expect(
+    nested(
+      REQUIREMENTS,
+      STORIES.replace(
+        "- 판정 방법: 자동 테스트",
+        "- 판정 방법:\n  - 자동 테스트",
+      ),
+    ),
+  ).toContain("판정 방법");
+  writeSpec(project, WORK, block("판정 방법", "자동 테스트"), STORIES);
+  expect(summarizeSpec(project, WORK)).toBeNull();
+});
+
+test("근거가 조사인 결정은 한글 경로와 확장자 없는 경로를 받고 약어와 버전은 받지 않는다", () => {
+  const research = (reason: string) =>
+    check(
+      withDecision(
+        REQUIREMENTS,
+        DECISION.replace("근거: 시작값", "근거: 조사").replace(
+          "사용자가 매일 다시 로그인하지 않는다.",
+          reason,
+        ),
+      ),
+    );
+
+  for (const reason of [
+    "docs/작업/요구사항.md를 읽었다.",
+    "src/components/Button 폴더를 읽었다.",
+    "`Makefile`을 읽었다.",
+    "기존 설정 파일(세션설정.yaml)을 읽었다.",
+  ]) {
+    expect([reason, research(reason)]).toEqual([reason, []]);
+  }
+  for (const reason of [
+    "e.g. 여러 곳을 보았다.",
+    "버전 1.x에서 그렇게 한다.",
+    "Makefile을 읽었다.",
+  ]) {
+    expect([reason, rules(research(reason))]).toEqual([reason, ["결정"]]);
+  }
+  expect(research("Makefile을 읽었다.")[0]?.message).toContain("백틱");
+});
+
+test("탭으로 들여 쓴 칸도 들여쓰기로 읽는다", () => {
+  const tabbed = withDecision(
+    REQUIREMENTS,
+    DECISION.replaceAll("  - ", "\t- "),
+  );
+  const smallTabbed = SMALL_REQUIREMENTS.replaceAll("\n  - ", "\n\t- ");
+
+  expect(check(tabbed)).toEqual([]);
+  expect(checkSmall(smallTabbed)).toEqual([]);
 });

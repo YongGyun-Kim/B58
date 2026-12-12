@@ -450,6 +450,7 @@ test("기준의 ID는 경계를 지켜서 찾는다", () => {
     project,
     "criteria-tests",
     automated("AC1.1.1", "FR1", "FR2", "FR3", "FR4"),
+    null,
   );
 
   expect(run.missing).toEqual(["AC1.1.1", "FR1", "FR2"]);
@@ -483,6 +484,7 @@ test("테스트 파일은 테스트 폴더나 이름으로 정하고 정해진 �
     project,
     "criteria-tests",
     automated(...files.map((_, index) => `FR${index + 1}`)),
+    null,
   );
 
   const found = files.filter(([, counted]) => counted).map(([path]) => path);
@@ -490,8 +492,8 @@ test("테스트 파일은 테스트 폴더나 이름으로 정하고 정해진 �
   expect(run.testFiles).toBe(found.length);
 });
 
-test("자동 테스트 기준이 없으면 기준과 테스트의 연결 검사는 통과한다", () => {
-  const run = checkCriteriaTests(project, "criteria-tests", []);
+test("자동 테스트 기준이 없으면 기준과 이 작업에서 바뀐 테스트의 연결 검사는 통과한다", () => {
+  const run = checkCriteriaTests(project, "criteria-tests", [], null);
 
   expect(run.passed).toBe(true);
   expect(run.reason).toContain("기준이 없다");
@@ -537,6 +539,8 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
       changed: [],
       removed: [],
       outOfScope: { added: ["가입"], removed: [] },
+      terms: { added: [], removed: [] },
+      unlisted: false,
       documents: ["docs/work/add-login/requirements.md"],
     });
     const requested = events("add-login", developer).at(-1);
@@ -681,6 +685,8 @@ test("개발 단계에서 요구사항을 고치고 결정을 더하면 review.c
     ],
     removed: [],
     outOfScope: { added: [], removed: [] },
+    terms: { added: [], removed: [] },
+    unlisted: false,
     documents: ["docs/work/add-timer/requirements.md"],
   });
 
@@ -734,6 +740,7 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
         before: {
           id: "FR1",
           method: "실행 확인",
+          requirements: ["FR1"],
           given: ["타이머가 멈춰 있다"],
           when: ["사용자가 timer start 명령을 실행한다"],
           then: ['시스템은 "25:00"을 출력한다'],
@@ -741,6 +748,7 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
         after: {
           id: "FR1",
           method: "실행 확인",
+          requirements: ["FR1"],
           given: ["타이머가 멈춰 있다"],
           when: ["사용자가 timer start 명령을 실행한다"],
           then: ['시스템은 "25:00"과 "집중"을 출력한다'],
@@ -763,6 +771,7 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
         before: {
           id: "FR3",
           method: "사용자 확인",
+          requirements: ["FR3"],
           given: ["타이머가 돌고 있다"],
           when: ["남은 시간이 0초가 된다"],
           then: ["사용자가 알림음을 듣는다"],
@@ -770,6 +779,8 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
       },
     ],
     outOfScope: { added: ["알림음 끄기"], removed: ["휴식 타이머"] },
+    terms: { added: [], removed: [] },
+    unlisted: false,
     documents: ["docs/work/add-timer/requirements.md"],
   });
 });
@@ -1187,4 +1198,224 @@ test("넘겨받은 에이전트도 b58 brief는 실행할 수 있다", () => {
   } finally {
     rmSync(developer, { recursive: true, force: true });
   }
+});
+
+const MEDIUM = REQUIREMENTS.replace(
+  "\n\n### 비기능 요구사항\n\n없음",
+  [
+    "",
+    "- FR2. 사용자가 로그아웃을 요청하면, 시스템은 세션을 지운다. [요청]",
+    "",
+    "### 비기능 요구사항",
+    "",
+    "없음",
+    "",
+    "### CN1",
+    "",
+    "- 종류: 제약",
+    "- 내용: 시스템은 세션을 쿠키에 저장한다.",
+    "- 출처: 기존 시스템",
+    "- 근거: 기존 시스템과 맞춘다.",
+    "- 판정 방법: 실행 확인",
+    "- 우선순위: 필수",
+  ].join("\n"),
+);
+const MEDIUM_STORIES = `${STORIES}
+## US1.2
+
+- 요구사항: FR2
+- 스토리: 사용자로서, 로그아웃하기를 원한다. 그래야 다른 사람이 내 정보를 보지 못한다.
+- 우선순위: 선택
+
+### AC1.2.1
+
+- Given 사용자가 로그인했다
+- When 사용자가 로그아웃을 요청한다
+- Then 시스템은 세션을 지운다
+- 판정 방법: 자동 테스트
+
+### AC1.2.2
+
+- Given 사용자가 로그인하지 않았다
+- When 사용자가 로그아웃을 요청한다
+- Then 시스템은 로그인 화면을 표시한다
+- 판정 방법: 자동 테스트
+`;
+
+function approveMedium() {
+  requestApproval(project, WORK, "로그인", MEDIUM, MEDIUM_STORIES);
+  approveCurrent(project, WORK, "prompt-medium");
+  expect(b58(project, "report").json.nextStage).toBe("10-develop");
+}
+
+function changeOf(entry: { kind: string; id: string }): string {
+  return `${entry.kind}:${entry.id}`;
+}
+
+test("블록의 칸, 용어, 스토리, 기준이 가리키는 요구사항의 변경이 changes에 나온다", () => {
+  approveMedium();
+  writeSpec(
+    project,
+    WORK,
+    MEDIUM.replace("- 출처: 기존 시스템", "- 출처: 보안 정책 문서")
+      .replace("- 우선순위: 필수", "- 우선순위: 선택")
+      .replace(
+        "## 용어\n\n없음",
+        "## 용어\n\n- 세션: 서버가 로그인한 사용자를 기억하는 기록",
+      ),
+    MEDIUM_STORIES.replace(
+      "그래야 사용자가 자기 정보를 본다.",
+      "그래야 사용자가 자기 주문을 본다.",
+    ).replace("- 요구사항: FR2", "- 요구사항: FR1, FR2"),
+  );
+
+  const { json } = b58(project, "report");
+
+  expect(json.waitingFor).toBe("approval");
+  const changes = json.review.changes;
+  expect(changes.changed.map(changeOf)).toEqual([
+    "blocks:CN1",
+    "stories:US1.1",
+    "stories:US1.2",
+    "criteria:AC1.2.1",
+    "criteria:AC1.2.2",
+  ]);
+  expect(changes.changed[0]).toMatchObject({
+    before: { fields: { 출처: "기존 시스템", 우선순위: "필수" } },
+    after: { fields: { 출처: "보안 정책 문서", 우선순위: "선택" } },
+  });
+  expect(changes.changed[2]).toMatchObject({
+    before: { requirements: ["FR2"], priority: "선택" },
+    after: { requirements: ["FR1", "FR2"] },
+  });
+  expect(changes.terms).toEqual({
+    added: ["세션: 서버가 로그인한 사용자를 기억하는 기록"],
+    removed: [],
+  });
+  expect(changes.added).toEqual([]);
+  expect(changes.removed).toEqual([]);
+  expect(changes.unlisted).toBe(false);
+});
+
+test("요약의 항목은 같은데 문서가 다르면 unlisted가 참이다", () => {
+  approveMedium();
+  writeSpec(
+    project,
+    WORK,
+    MEDIUM.replace("## 범위 밖", "\n## 범위 밖"),
+    MEDIUM_STORIES,
+  );
+
+  const { json } = b58(project, "report");
+
+  expect(json.review.changes).toMatchObject({
+    purpose: null,
+    added: [],
+    changed: [],
+    removed: [],
+    outOfScope: { added: [], removed: [] },
+    terms: { added: [], removed: [] },
+    unlisted: true,
+    documents: ["docs/work/add-timer/requirements.md"],
+  });
+  expect(json.next).toContain("unlisted");
+});
+
+test("새 칸이 없는 이전 요약과는 그 칸을 비교하지 않고 unlisted를 참으로 한다", () => {
+  approveMedium();
+  const file = join(project, ".b58", "work", WORK, "events.jsonl");
+  const old = events().map((event) => {
+    if (event.type !== "stage-approved") return event;
+    const snapshot = { ...(event.snapshot as Record<string, unknown>) };
+    delete snapshot.terms;
+    delete snapshot.stories;
+    delete snapshot.blocks;
+    snapshot.criteria = (snapshot.criteria as Record<string, unknown>[]).map(
+      ({ requirements: _, ...criterion }) => criterion,
+    );
+    return { ...event, snapshot };
+  });
+  writeFileSync(
+    file,
+    `${old.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+  writeSpec(
+    project,
+    WORK,
+    MEDIUM.replace(
+      "시스템은 세션을 지운다. [요청]",
+      "시스템은 세션과 쿠키를 지운다. [요청]",
+    ),
+    MEDIUM_STORIES,
+  );
+
+  const { json } = b58(project, "report");
+
+  expect(json.review.changes.changed.map(changeOf)).toEqual([
+    "requirements:FR2",
+  ]);
+  expect(json.review.changes.added).toEqual([]);
+  expect(json.review.changes.removed).toEqual([]);
+  expect(json.review.changes.unlisted).toBe(true);
+});
+
+test("criteria-tests는 이 작업에서 바뀐 파일의 테스트만 센다", () => {
+  rmSync(project, { recursive: true, force: true });
+  project = makeProject();
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "앞 작업");
+  startDeveloping(project);
+
+  const stale = b58(project, "report");
+
+  expect(stale.code).toBe(1);
+  const linked = checkOf(stale.json, "criteria-tests");
+  expect(linked.passed).toBe(false);
+  expect(linked.output?.problems).toEqual([
+    "AC1.1.1을 이름에 쓴 테스트가 이 작업에서 바뀐 파일에 없다. tests/login.test.ts의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.",
+    "AC1.1.2를 이름에 쓴 테스트가 이 작업에서 바뀐 파일에 없다. tests/login.test.ts의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.",
+  ]);
+
+  appendFileSync(join(project, "tests", "login.test.ts"), "// 고쳤다\n");
+  expect(b58(project, "report").json.nextStage).toBe("11-verify");
+});
+
+test("시작 전부터 바뀌어 있던 테스트 파일은 이 작업에서 바뀐 파일로 친다", () => {
+  rmSync(project, { recursive: true, force: true });
+  project = makeProject();
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "앞 작업");
+  appendFileSync(join(project, "tests", "login.test.ts"), "// 시작 전\n");
+  startDeveloping(project);
+
+  const { json } = b58(project, "report");
+
+  expect(checkOf(json, "criteria-tests").passed).toBe(true);
+  expect(json.nextStage).toBe("11-verify");
+});
+
+test("바뀐 파일을 알 수 없으면 모든 테스트 파일에서 찾고 그 사실을 남긴다", () => {
+  write("tests/a.test.ts", 'test("FR1 동작", () => {});');
+
+  const known = checkCriteriaTests(
+    project,
+    "criteria-tests",
+    automated("FR1"),
+    ["tests/a.test.ts"],
+  );
+  const unknown = checkCriteriaTests(
+    project,
+    "criteria-tests",
+    automated("FR1"),
+    null,
+  );
+
+  expect(known.passed).toBe(true);
+  expect(known.reason).not.toContain("알 수 없어서");
+  expect(unknown.passed).toBe(true);
+  expect(unknown.reason).toContain(
+    "이 작업에서 바뀐 파일을 알 수 없어서 모든 테스트 파일에서 찾았다",
+  );
 });

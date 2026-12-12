@@ -54,7 +54,8 @@ const FINISHED_TASK =
   /^(completed|failed|killed|stopped|cancell?ed|done|error)/i;
 const NOT_WAITED_TASK_TYPES = ["shell"];
 const VERDICT_LINE = /^판정\s*[:：]\s*(통과|문제\s*있음)\s*\.?$/;
-const WORK_LINE = /^작업\s*[:：]\s*(\S+)$/;
+// 끝의 마침표와 공백은 작업 ID로 읽지 않는다. 백틱은 DECORATION이 먼저 지운다.
+const WORK_LINE = /^작업\s*[:：]\s*(\S+?)[\s.。]*$/;
 const CRITERION_LINE =
   /^([A-Z]+\d+(?:\.\d+)*)\s*[:：]\s*(통과|실패|확인\s*못\s*함)(?=$|[\s.,。:：-])\s*[.,。:：-]?\s*(.*)$/;
 const OUT_OF_SCOPE_TITLE = /^[\s>#]*범위\s*밖\s*변경\s*[:：]?\s*$/;
@@ -99,11 +100,10 @@ function rootOf(input: HookInput): { cwd: string; root: string } | null {
 
 // 경로를 글자로만 비교한다. 상대 경로는 cwd에서 풀고 ".."을 정리한다. 심볼릭 링크는 따라가지 않는다.
 // 대소문자를 가리지 않는 파일 시스템을 생각해서 소문자로 비교한다.
+// macOS는 한글 경로를 NFD로 돌려주기도 한다. 양쪽을 NFC로 맞춘 뒤 비교한다.
 function isInside(folder: string, cwd: string, target: string): boolean {
-  const path = relative(
-    folder.toLowerCase(),
-    resolve(cwd, target).toLowerCase(),
-  );
+  const same = (path: string) => path.normalize("NFC").toLowerCase();
+  const path = relative(same(folder), same(resolve(cwd, target)));
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`));
 }
 
