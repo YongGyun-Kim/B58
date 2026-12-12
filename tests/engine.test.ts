@@ -76,6 +76,7 @@ test("검사가 실패하면 단계가 넘어가지 않는다", () => {
   expect(first.code).toBe(1);
   expect(second.code).toBe(1);
   expect(first.json.passed).toBe(false);
+  expect(first.json.waitingFor).toBeNull();
   expect(first.json.checks[0].output).toEqual({ ok: false, failing: ["a.ts"] });
   expect(existsSync(join(project, first.json.checks[0].evidence))).toBe(true);
   const directive = b58(project, "next").json;

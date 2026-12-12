@@ -62,6 +62,7 @@ test("형식 검사가 실패하면 승인을 요청하지 않는다", () => {
   const { code, json } = b58(project, "report");
 
   expect(code).toBe(1);
+  expect(json.waitingFor).toBeNull();
   expect(json.checks[0]).toMatchObject({ id: "spec-format", passed: false });
   expect(json.checks[0].output.problemCount).toBe(2);
   expect(json.checks[1].output.reason).toContain("승인 요청을 기록하지 않았다");
@@ -73,7 +74,9 @@ test("형식 검사가 실패하면 승인을 요청하지 않는다", () => {
 test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘어가지 않는다", () => {
   const { code, json } = requestApproval(project, WORK);
 
-  expect(code).toBe(1);
+  expect(code).toBe(0);
+  expect(json.passed).toBe(false);
+  expect(json.waitingFor).toBe("approval");
   expect(json.checks).toMatchObject([
     { id: "spec-format", passed: true },
     { id: "approval", passed: false, output: { status: "none" } },
@@ -95,6 +98,8 @@ test("승인을 기다리는 동안 다시 보고해도 승인 요청을 새로 
 
   const again = b58(project, "report");
 
+  expect(again.code).toBe(0);
+  expect(again.json.waitingFor).toBe("approval");
   expect(again.json.checks[1].output.status).toBe("waiting");
   expect(types().filter((type) => type === "approval-requested")).toHaveLength(
     1,
@@ -235,7 +240,8 @@ test("승인 뒤에 문서가 바뀌면 승인을 다시 받아야 한다", () =
 
   const reported = b58(project, "report");
 
-  expect(reported.code).toBe(1);
+  expect(reported.code).toBe(0);
+  expect(reported.json.waitingFor).toBe("approval");
   expect(reported.json.checks[1].output.status).toBe("changed");
   expect(reported.json.checks[1].output.reason).toContain(
     "이전의 승인은 쓸 수 없다",
