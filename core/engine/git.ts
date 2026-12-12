@@ -57,14 +57,17 @@ export type WorkChanges = {
 };
 
 // dirty는 작업을 시작할 때 이미 바뀌어 있던 파일이다. 그 파일은 changedFiles에서 빼고,
-// 지금도 바뀐 상태인 것만 changedBeforeStart에 넣는다.
+// 지금도 바뀐 상태인 것만 changedBeforeStart에 넣는다. excluded의 파일은 두 목록에서 모두 뺀다.
 export function workChanges(
   root: string,
   base: string | null,
   dirty: string[],
+  excluded: string[],
 ): WorkChanges {
-  const current = base === null ? null : changesSince(root, base);
-  if (current === null) return { changedFiles: null, changedBeforeStart: null };
+  const changed = base === null ? null : changesSince(root, base);
+  if (changed === null) return { changedFiles: null, changedBeforeStart: null };
+  const skipped = new Set(excluded);
+  const current = changed.filter((path) => !skipped.has(path));
   const before = new Set(dirty);
   return {
     changedFiles: current.filter((path) => !before.has(path)),

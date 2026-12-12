@@ -29,7 +29,7 @@ const PROBLEM_SUMMARY_LIMIT = 20;
 const ASK_FOR_APPROVAL =
   '출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
 const ASK_FOR_REAPPROVAL =
-  "승인받은 문서에서 바뀐 요구사항과 결정만 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.";
+  '출력의 review.changes에 있는 바뀐 것을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. changes가 null이면 review의 문서 전체 요약을 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
 const MISSING_TEST_COMMAND = `${AUTOMATED_TEST}로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.`;
 const LOCK_FILES: { file: string; manager: string }[] = [
   { file: "bun.lock", manager: "bun" },
@@ -337,7 +337,7 @@ function explainVerification(
     const detail = failed.length > 0 ? ` 실패한 기준: ${list(failed)}.` : "";
     return {
       reason: `검증 에이전트가 문제를 찾았다.${detail}`,
-      next: "증거 파일을 읽고 문제를 고친 뒤 새 검증 에이전트에게 넘긴다.",
+      next: `증거 파일을 읽고 문제를 고친 뒤 새 검증 에이전트(${VERIFIER_AGENT})에게 넘기고, 그 에이전트가 끝난 뒤에 b58 report를 실행한다.`,
     };
   }
   if (!needed) {

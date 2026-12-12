@@ -47,6 +47,11 @@ import {
   type Criterion,
   type SpecSummary,
 } from "./spec.ts";
+import {
+  compareSnapshots,
+  snapshotSpec,
+  type SpecChanges,
+} from "./snapshot.ts";
 import { VERSION } from "./version.ts";
 
 export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -56,6 +61,8 @@ type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
 type Review = Omit<SpecSummary, "criteria"> & {
   userChecks: { id: string; then: string[] }[];
   documents: string[];
+  changes: (SpecChanges & { documents: string[] }) | null;
+  changesReason: string | null;
 };
 
 type SpecFacts = {
@@ -167,20 +174,70 @@ function describeCompletion(root: string, state: WorkState) {
     weakDecisions: (spec?.decisions ?? [])
       .filter((decision) => decision.basis === WEAK_BASIS)
       .map(({ id, text }) => ({ id, text })),
-    ...workChanges(root, state.base, state.dirty ?? []),
+    ...changedFilesOf(root, state),
   };
 }
 
-function describeReview(root: string, work: string): Review | null {
-  const summary = summarizeSpec(root, work);
+// 이 작업의 요구사항 문서와 스토리 문서는 documents에 따로 나온다. 바뀐 파일의 목록에서 뺀다.
+function changedFilesOf(root: string, state: WorkState) {
+  return workChanges(
+    root,
+    state.base,
+    state.dirty ?? [],
+    Object.values(documentPaths(state.id)),
+  );
+}
+
+// 승인받은 문서의 요약과 지금 문서의 요약을 비교한다. 비교할 요약이 없으면 changes는 null이고 changesReason에 이유를 쓴다.
+function describeChanges(
+  state: WorkState,
+  summary: SpecSummary,
+  documents: DocumentRef[],
+): Pick<Review, "changes" | "changesReason"> {
+  const approved = state.approval;
+  if (approved === null) {
+    return {
+      changes: null,
+      changesReason: "사용자가 승인한 문서가 없다. 처음 승인을 요청한다.",
+    };
+  }
+  if (approved.snapshot === null) {
+    return {
+      changes: null,
+      changesReason:
+        "이전 승인의 기록에 문서의 요약이 없다. 요약을 저장하기 전의 엔진이 쓴 기록이다.",
+    };
+  }
+  const paths = new Set([
+    ...approved.documents.map((document) => document.path),
+    ...documents.map((document) => document.path),
+  ]);
+  return {
+    changes: {
+      ...compareSnapshots(approved.snapshot, snapshotSpec(summary)),
+      documents: [...paths].filter(
+        (path) =>
+          approved.documents.find((document) => document.path === path)
+            ?.sha256 !==
+          documents.find((document) => document.path === path)?.sha256,
+      ),
+    },
+    changesReason: null,
+  };
+}
+
+function describeReview(root: string, state: WorkState): Review | null {
+  const summary = summarizeSpec(root, state.id);
   if (summary === null) return null;
+  const documents = hashDocuments(root, state.id);
   const { criteria, ...rest } = summary;
   return {
     ...rest,
     userChecks: criteria
       .filter((criterion) => criterion.method === USER_CHECK)
       .map(({ id, then }) => ({ id, then })),
-    documents: hashDocuments(root, work).map((document) => document.path),
+    documents: documents.map((document) => document.path),
+    ...describeChanges(state, summary, documents),
   };
 }
 
@@ -375,6 +432,8 @@ export function approve(root: string, work: string | undefined) {
         "b58 report를 다시 실행한다. 바뀐 문서를 사용자에게 보여 주고 다시 승인을 요청한 뒤 멈춘다.",
       );
     }
+    // 다시 승인을 요청할 때 바뀐 것을 계산하려고 승인한 문서의 요약을 함께 쓴다.
+    const summary = summarizeSpec(root, state.id);
     if (grant === null || grant.request !== request.seq) {
       throw new EngineError(
         "approval-not-confirmed",
@@ -391,9 +450,32 @@ export function approve(root: string, work: string | undefined) {
       session: grant.session,
       prompt: grant.prompt,
       origin: grant.origin,
+      snapshot: summary === null ? null : snapshotSpec(summary),
     });
     return result;
   });
+}
+
+// 실패한 검사의 안내를 순서대로 모은다. 안내가 없는 검사는 출력을 보고 고치게 한다.
+// 검증 검사의 안내는 b58 report를 실행할 때까지 말한다. 그 안내가 없을 때만 끝에 b58 report를 붙인다.
+function explainFailure(failed: CheckRun[]): string {
+  const guideOf = (run: CheckRun) => ("next" in run ? run.next : "");
+  const unguided = failed
+    .filter((run) => guideOf(run) === "")
+    .map((run) => run.id);
+  const guides = [...new Set(failed.map(guideOf).filter(Boolean))];
+  const handsOff = failed.some(
+    (run) => "builtin" in run && run.builtin === "verification",
+  );
+  return [
+    unguided.length > 0
+      ? `검사 ${unguided.join(", ")}의 출력이 알려 준 문제를 고친다.`
+      : "",
+    ...guides,
+    handsOff ? "" : "그 뒤에 b58 report를 다시 실행한다.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function report(root: string, work: string | undefined) {
@@ -482,12 +564,14 @@ export function report(root: string, work: string | undefined) {
       waitingFor: waiting ? ("approval" as const) : null,
       review:
         waiting && uses(checks, "spec-format")
-          ? describeReview(root, state.id)
+          ? describeReview(root, state)
           : null,
       next:
         approval !== undefined && "next" in approval && onlyApproval
           ? approval.next
-          : "실패한 검사가 알려 준 문제를 고친 뒤 b58 report를 다시 실행한다.",
+          : explainFailure(
+              runs.filter((run) => !run.passed && run !== approval),
+            ),
     };
   }
   const after = readWork(root, state.id).state;
@@ -530,7 +614,7 @@ export function brief(root: string, work: string | undefined) {
       })),
     tests: idsWith(spec.criteria, AUTOMATED_TEST),
     userChecks: idsWith(spec.criteria, USER_CHECK),
-    ...workChanges(root, state.base, state.dirty ?? []),
+    ...changedFilesOf(root, state),
     documents: hashDocuments(root, state.id).map((document) => document.path),
   };
 }
@@ -569,5 +653,22 @@ export function recordVerification(
 
 export function status(root: string, work: string | undefined) {
   const ids = work === undefined ? listWorks(root) : [work];
-  return { root, works: ids.map((id) => readWork(root, id).state) };
+  // 승인한 문서의 요약은 다시 승인을 요청할 때만 쓴다. 상태 출력에서는 뺀다.
+  const works = ids.map((id) => {
+    const state = readWork(root, id).state;
+    const approval = state.approval;
+    return {
+      ...state,
+      approval:
+        approval === null
+          ? null
+          : {
+              at: approval.at,
+              stage: approval.stage,
+              documents: approval.documents,
+              origin: approval.origin,
+            },
+    };
+  });
+  return { root, works };
 }
