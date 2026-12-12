@@ -31,12 +31,24 @@ import {
   type Verdict,
   type WorkState,
 } from "./record.ts";
-import { documentPaths, hashDocuments, sameDocuments } from "./spec.ts";
+import {
+  documentPaths,
+  hashDocuments,
+  sameDocuments,
+  summarizeSpec,
+  USER_CHECK,
+  type SpecSummary,
+} from "./spec.ts";
 import { VERSION } from "./version.ts";
 
 export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
+
+type Review = Omit<SpecSummary, "criteria"> & {
+  userChecks: { id: string; then: string[] }[];
+  documents: string[];
+};
 
 function resolveWork(
   root: string,
@@ -89,6 +101,19 @@ function uses(checks: CheckDefinition[], builtin: BuiltinCheck): boolean {
   return checks.some(
     (check) => "builtin" in check && check.builtin === builtin,
   );
+}
+
+function describeReview(root: string, work: string): Review | null {
+  const summary = summarizeSpec(root, work);
+  if (summary === null) return null;
+  const { criteria, ...rest } = summary;
+  return {
+    ...rest,
+    userChecks: criteria
+      .filter((criterion) => criterion.method === USER_CHECK)
+      .map(({ id, then }) => ({ id, then })),
+    documents: hashDocuments(root, work).map((document) => document.path),
+  };
 }
 
 function describeApproval(state: WorkState, documents: DocumentRef[]) {
@@ -345,6 +370,10 @@ export function report(root: string, work: string | undefined) {
     return {
       ...result,
       waitingFor: waiting ? ("approval" as const) : null,
+      review:
+        waiting && uses(checks, "spec-format")
+          ? describeReview(root, state.id)
+          : null,
       next:
         approval !== undefined && "next" in approval && onlyApproval
           ? approval.next
@@ -355,6 +384,7 @@ export function report(root: string, work: string | undefined) {
   return {
     ...result,
     waitingFor: null,
+    review: null,
     nextStage: following,
     next:
       following === null
