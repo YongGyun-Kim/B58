@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import {
   b58,
+  checkOf,
   makeProject,
   startDeveloping,
   useLintCommand,
@@ -60,10 +61,34 @@ test("요구사항 단계가 끝나면 개발 단계의 지시문을 준다", ()
   expect(json.stage.id).toBe("10-develop");
   expect(json.instruction).toContain("구현한다");
   expect(json.checks).toEqual([
+    {
+      id: "spec-format",
+      title: "요구사항 문서의 형식",
+      builtin: "spec-format",
+    },
+    { id: "approval", title: "사용자의 승인", builtin: "approval" },
     { id: "lint", title: "lint", command: [process.execPath, "fake-lint.mjs"] },
+    {
+      id: "typecheck",
+      title: "타입 검사",
+      command: null,
+      skipped: true,
+      reason: "package.json에 scripts.typecheck가 없다.",
+    },
+    {
+      id: "test",
+      title: "테스트",
+      command: [process.execPath, "fake-test.mjs"],
+    },
+    {
+      id: "criteria-tests",
+      title: "기준과 테스트의 연결",
+      builtin: "criteria-tests",
+    },
   ]);
   expect(json.documents.stories).toBe("docs/work/add-login/stories.md");
-  expect(json.approval).toBeUndefined();
+  expect(json.approval.status).toBe("approved");
+  expect(json.verification).toBeUndefined();
 });
 
 test("검사가 실패하면 단계가 넘어가지 않는다", () => {
@@ -78,8 +103,9 @@ test("검사가 실패하면 단계가 넘어가지 않는다", () => {
   expect(first.json.passed).toBe(false);
   expect(first.json.waitingFor).toBeNull();
   expect(first.json.review).toBeNull();
-  expect(first.json.checks[0].output).toEqual({ ok: false, failing: ["a.ts"] });
-  expect(existsSync(join(project, first.json.checks[0].evidence))).toBe(true);
+  const lint = checkOf(first.json, "lint");
+  expect(lint.output).toEqual({ ok: false, failing: ["a.ts"] });
+  expect(existsSync(join(project, String(lint.evidence)))).toBe(true);
   const directive = b58(project, "next").json;
   expect(directive.stage.id).toBe("10-develop");
   expect(directive.lastAttempt.passed).toBe(false);
@@ -111,7 +137,7 @@ test("증거 파일은 검사 명령의 출력과 종료 코드를 담는다", (
   const { json } = b58(project, "report");
 
   const evidence = JSON.parse(
-    readFileSync(join(project, json.checks[0].evidence), "utf8"),
+    readFileSync(join(project, String(checkOf(json, "lint").evidence)), "utf8"),
   );
   expect(evidence.exitCode).toBe(1);
   expect(evidence.command).toEqual([process.execPath, "fake-lint.mjs"]);
@@ -125,9 +151,10 @@ test("실행할 수 없는 검사 명령은 실패로 판정한다", () => {
   const { code, json } = b58(project, "report");
 
   expect(code).toBe(1);
-  expect(json.checks[0].passed).toBe(false);
-  expect(json.checks[0].error).toBeString();
-  expect(json.checks[0].exitCode).toBeNull();
+  const lint = checkOf(json, "lint");
+  expect(lint.passed).toBe(false);
+  expect(lint.error).toBeString();
+  expect(lint.exitCode).toBeNull();
   expect(b58(project, "next").json.stage.id).toBe("10-develop");
 });
 
@@ -156,7 +183,7 @@ test("하위 폴더에서 실행해도 프로젝트의 기록을 찾는다", () 
   const { code, json } = b58(nested, "report");
 
   expect(code).toBe(0);
-  expect(json.checks[0].evidence).toBe(
+  expect(checkOf(json, "lint").evidence).toBe(
     join(".b58", "work", "add-login", "evidence", "6-lint.json"),
   );
   expect(existsSync(join(nested, ".b58"))).toBe(false);

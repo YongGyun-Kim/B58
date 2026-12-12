@@ -6,11 +6,20 @@ export const BUILTIN_CHECKS = [
   "verification",
   "spec-format",
   "approval",
+  "criteria-tests",
 ] as const;
 
 export type BuiltinCheck = (typeof BUILTIN_CHECKS)[number];
 
-export type CommandCheck = { id: string; title: string; command: string[] };
+export type DetectRule =
+  { file: string; command: string[] } | { script: string };
+
+export type CommandCheck = {
+  id: string;
+  title: string;
+  command: string[] | null;
+  detect: DetectRule[];
+};
 
 export type BuiltinCheckDefinition = {
   id: string;
@@ -57,6 +66,29 @@ function isBuiltinCheck(value: unknown): value is BuiltinCheck {
   return BUILTIN_CHECKS.some((name) => name === value);
 }
 
+function isCommand(value: unknown): value is string[] {
+  return isStringArray(value) && value.length > 0;
+}
+
+function readDetect(file: string, value: unknown): DetectRule[] {
+  const problem =
+    'detect의 항목은 {"file": 경로, "command": [명령]}이나 {"script": 이름}이다.';
+  if (!Array.isArray(value) || value.length === 0) throw invalid(file, problem);
+  return value.map((rule): DetectRule => {
+    if (!isRecord(rule)) throw invalid(file, problem);
+    const keys = Object.keys(rule).sort().join(",");
+    if (keys === "command,file" && typeof rule.file === "string") {
+      if (rule.file !== "" && isCommand(rule.command)) {
+        return { file: rule.file, command: rule.command };
+      }
+    }
+    if (keys === "script" && typeof rule.script === "string") {
+      if (rule.script !== "") return { script: rule.script };
+    }
+    throw invalid(file, problem);
+  });
+}
+
 export function loadChecks(): Map<string, CheckDefinition> {
   const checks = new Map<string, CheckDefinition>();
   for (const name of listFiles(CHECKS_DIR, ".json")) {
@@ -68,7 +100,7 @@ export function loadChecks(): Map<string, CheckDefinition> {
       throw invalid(file, "JSON으로 읽을 수 없다.");
     }
     if (!isRecord(data)) throw invalid(file, "객체가 아니다.");
-    const { id, title, command, builtin } = data;
+    const { id, title, command, builtin, detect } = data;
     if (id !== name.slice(0, -".json".length)) {
       throw invalid(file, "id가 파일 이름과 다르다.");
     }
@@ -76,19 +108,35 @@ export function loadChecks(): Map<string, CheckDefinition> {
       throw invalid(file, "title이 없다.");
     }
     if (builtin !== undefined) {
-      if (command !== undefined || !isBuiltinCheck(builtin)) {
+      if (
+        command !== undefined ||
+        detect !== undefined ||
+        !isBuiltinCheck(builtin)
+      ) {
         throw invalid(
           file,
-          "builtin이 엔진에 없는 이름이거나 command와 함께 적혀 있다.",
+          "builtin이 엔진에 없는 이름이거나 command, detect와 함께 적혀 있다.",
         );
       }
       checks.set(id, { id, title, builtin });
       continue;
     }
-    if (!isStringArray(command) || command.length === 0) {
-      throw invalid(file, "command가 문자열 배열이 아니거나 비어 있다.");
+    if ((command === undefined) === (detect === undefined)) {
+      throw invalid(file, "command와 detect 중 하나만 쓴다.");
     }
-    checks.set(id, { id, title, command });
+    let fixed: string[] | null = null;
+    if (command !== undefined) {
+      if (!isCommand(command)) {
+        throw invalid(file, "command가 문자열 배열이 아니거나 비어 있다.");
+      }
+      fixed = command;
+    }
+    checks.set(id, {
+      id,
+      title,
+      command: fixed,
+      detect: detect === undefined ? [] : readDetect(file, detect),
+    });
   }
   return checks;
 }

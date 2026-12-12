@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +16,16 @@ const FAKE_LINT = `import { existsSync } from "node:fs";
 const failing = existsSync("lint-fails");
 console.log(JSON.stringify({ ok: !failing, failing: failing ? ["a.ts"] : [] }));
 process.exit(failing ? 1 : 0);
+`;
+
+const FAKE_TEST = `import { existsSync } from "node:fs";
+const failing = existsSync("test-fails");
+console.log(JSON.stringify({ ok: !failing }));
+process.exit(failing ? 1 : 0);
+`;
+
+export const LOGIN_TESTS = `test("AC1.1.1 맞는 비밀번호로 로그인하면 세션을 만든다", () => {});
+test("AC1.1.2 틀린 비밀번호로 로그인하면 세션을 만들지 않는다", () => {});
 `;
 
 export function run(cwd: string, args: string[], input?: unknown) {
@@ -33,18 +50,38 @@ export function hook(cwd: string, name: string, input: object) {
   return run(cwd, ["hook", name], { cwd, ...input });
 }
 
-export function useLintCommand(project: string, command: string[]): void {
+export function useCommand(
+  project: string,
+  id: string,
+  command: string[],
+): void {
+  const file = join(project, ".b58", "config.json");
+  const config = existsSync(file)
+    ? JSON.parse(readFileSync(file, "utf8"))
+    : { checks: {} };
+  config.checks[id] = { command };
   mkdirSync(join(project, ".b58"), { recursive: true });
-  writeFileSync(
-    join(project, ".b58", "config.json"),
-    JSON.stringify({ checks: { lint: { command } } }),
-  );
+  writeFileSync(file, JSON.stringify(config));
 }
 
+export function useLintCommand(project: string, command: string[]): void {
+  useCommand(project, "lint", command);
+}
+
+// 검사 명령도 테스트 파일도 없는 프로젝트다.
+export function makeEmptyProject(): string {
+  return mkdtempSync(join(tmpdir(), "b58-empty-"));
+}
+
+// lint와 테스트 명령을 .b58/config.json에 적고, STORIES의 자동 테스트 기준을 이름에 쓴 테스트 파일을 둔다.
 export function makeProject(): string {
   const project = mkdtempSync(join(tmpdir(), "b58-test-"));
   writeFileSync(join(project, "fake-lint.mjs"), FAKE_LINT);
-  useLintCommand(project, [process.execPath, "fake-lint.mjs"]);
+  writeFileSync(join(project, "fake-test.mjs"), FAKE_TEST);
+  useCommand(project, "lint", [process.execPath, "fake-lint.mjs"]);
+  useCommand(project, "test", [process.execPath, "fake-test.mjs"]);
+  mkdirSync(join(project, "tests"));
+  writeFileSync(join(project, "tests", "login.test.ts"), LOGIN_TESTS);
   return project;
 }
 
@@ -164,6 +201,12 @@ export const STORIES = `# 로그인 스토리
 - 판정 방법: 자동 테스트
 `;
 
+// AC1.1.2를 검증 에이전트가 실행해서 확인한다.
+export const RUN_STORIES = STORIES.replace(
+  /(### AC1\.1\.2[\s\S]*?)판정 방법: 자동 테스트/,
+  "$1판정 방법: 실행 확인",
+);
+
 const SPEC_SESSION = "session-spec";
 
 export function writeSpec(
@@ -227,8 +270,10 @@ export function startDeveloping(
   project: string,
   work = "add-login",
   title = "로그인",
+  requirements = REQUIREMENTS,
+  stories: string | null = STORIES,
 ) {
-  requestApproval(project, work, title);
+  requestApproval(project, work, title, requirements, stories);
   userTypes(project, `prompt-${work}`);
   callsApprove(project, `prompt-${work}`, work);
   b58(project, "approve", "--work", work);
@@ -242,4 +287,30 @@ export function verifierStops(project: string, message: string) {
     agent_type: "b58-verifier",
     last_assistant_message: message,
   });
+}
+
+export type CheckEntry = {
+  id: string;
+  passed?: boolean;
+  skipped?: boolean;
+  reason?: string;
+  output?: Record<string, unknown> & {
+    reason?: string;
+    next?: string;
+    verdict?: string | null;
+    source?: string;
+  };
+  [key: string]: unknown;
+};
+
+export function checkOf(json: { checks: CheckEntry[] }, id: string) {
+  const found = json.checks.find((check) => check.id === id);
+  if (found === undefined) throw new Error(`검사 ${id}가 출력에 없다.`);
+  return found;
+}
+
+export function approveCurrent(project: string, work: string, prompt: string) {
+  userTypes(project, prompt);
+  callsApprove(project, prompt, work);
+  return b58(project, "approve", "--work", work);
 }

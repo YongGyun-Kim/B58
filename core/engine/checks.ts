@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { CheckDefinition } from "./definitions.ts";
+import type { CheckDefinition, CommandCheck } from "./definitions.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 import {
   RECORD_DIR,
@@ -9,18 +9,48 @@ import {
   type Verdict,
   type WorkState,
 } from "./record.ts";
-import { checkSpec, sameDocuments, type Problem } from "./spec.ts";
+import {
+  AUTOMATED_TEST,
+  checkSpec,
+  sameDocuments,
+  type Criterion,
+  type Problem,
+} from "./spec.ts";
 
 const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const SUMMARY_LIMIT = 4000;
 
 export const VERIFIER_AGENT = "b58-verifier";
+export const TEST_CHECK = "test";
 
 const VERDICTLESS_REPORT_LIMIT = 2;
 const PROBLEM_SUMMARY_LIMIT = 20;
 const ASK_FOR_APPROVAL =
   '출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
+const ASK_FOR_REAPPROVAL =
+  "승인받은 문서에서 바뀐 요구사항과 결정만 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.";
+const MISSING_TEST_COMMAND = `${AUTOMATED_TEST}로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.`;
+const LOCK_FILES: { file: string; manager: string }[] = [
+  { file: "bun.lock", manager: "bun" },
+  { file: "bun.lockb", manager: "bun" },
+  { file: "pnpm-lock.yaml", manager: "pnpm" },
+  { file: "yarn.lock", manager: "yarn" },
+];
+const SKIPPED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  RECORD_DIR,
+  ".claude",
+  "docs",
+  "dist",
+  "build",
+  ".next",
+  "coverage",
+]);
+const TEST_DIRS = new Set(["test", "tests", "__tests__", "e2e"]);
+const TEST_FILE_NAME = /\.(?:test|spec)\./;
+const MAX_TEST_FILE_BYTES = 4 * 1024 * 1024;
 
 export type CommandRun = {
   id: string;
@@ -34,13 +64,27 @@ export type CommandRun = {
   stderr: string;
 };
 
+// 명령을 찾지 못한 검사다. 건너뛰면 통과이고, 명령이 꼭 있어야 하면 실패다.
+export type MissingCommandRun = {
+  id: string;
+  command: null;
+  passed: boolean;
+  skipped?: true;
+  exitCode: null;
+  timedOut: false;
+  error: null;
+  reason: string;
+};
+
 export type VerificationRun = {
   id: string;
   builtin: "verification";
   passed: boolean;
+  skipped?: true;
   exitCode: null;
   timedOut: false;
   error: null;
+  needed: boolean;
   verdict: Verdict | null;
   verifiedAt: string | null;
   source: string | null;
@@ -79,8 +123,39 @@ export type ApprovalRun = {
   next: string;
 };
 
+export type CriteriaTestsRun = {
+  id: string;
+  builtin: "criteria-tests";
+  passed: boolean;
+  exitCode: null;
+  timedOut: false;
+  error: null;
+  criteria: string[];
+  found: Record<string, string[]>;
+  missing: string[];
+  problems: string[];
+  testFiles: number;
+  reason: string;
+  next: string;
+};
+
 export type CheckRun =
-  CommandRun | VerificationRun | SpecFormatRun | ApprovalRun;
+  | CommandRun
+  | MissingCommandRun
+  | VerificationRun
+  | SpecFormatRun
+  | ApprovalRun
+  | CriteriaTestsRun;
+
+export type CommandPlan =
+  | { id: string; title: string; command: string[] }
+  | {
+      id: string;
+      title: string;
+      command: null;
+      skipped: boolean;
+      reason: string;
+    };
 
 export function readCommandOverrides(
   root: string,
@@ -126,6 +201,58 @@ export function readCommandOverrides(
   return overrides;
 }
 
+function readScripts(root: string): Record<string, unknown> {
+  const file = join(root, "package.json");
+  if (!existsSync(file)) return {};
+  try {
+    const data: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return isRecord(data) && isRecord(data.scripts) ? data.scripts : {};
+  } catch {
+    return {};
+  }
+}
+
+function packageManager(root: string): string {
+  const lock = LOCK_FILES.find(({ file }) => existsSync(join(root, file)));
+  return lock?.manager ?? "npm";
+}
+
+// 명령을 정하는 순서: .b58/config.json의 지정이나 정의의 command, detect의 첫 번째로 맞는 항목, 없음.
+// config.json의 지정은 resolveStage가 command 자리에 넣는다.
+export function planCommand(
+  root: string,
+  check: CommandCheck,
+  automatedCriteria: boolean,
+): CommandPlan {
+  const { id, title } = check;
+  if (check.command !== null) return { id, title, command: check.command };
+  const reasons: string[] = [];
+  for (const rule of check.detect) {
+    if ("file" in rule) {
+      if (existsSync(join(root, rule.file))) {
+        return { id, title, command: rule.command };
+      }
+      reasons.push(`${rule.file} 파일이 없다.`);
+      continue;
+    }
+    const script = readScripts(root)[rule.script];
+    if (typeof script === "string" && script.trim() !== "") {
+      return { id, title, command: [packageManager(root), "run", rule.script] };
+    }
+    reasons.push(`package.json에 scripts.${rule.script}가 없다.`);
+  }
+  if (id === TEST_CHECK && automatedCriteria) {
+    return {
+      id,
+      title,
+      command: null,
+      skipped: false,
+      reason: MISSING_TEST_COMMAND,
+    };
+  }
+  return { id, title, command: null, skipped: true, reason: reasons.join(" ") };
+}
+
 export function runCheck(
   root: string,
   id: string,
@@ -157,22 +284,72 @@ export function runCheck(
   };
 }
 
+export function runPlannedCheck(root: string, plan: CommandPlan): CheckRun {
+  if (plan.command !== null) return runCheck(root, plan.id, plan.command);
+  return {
+    id: plan.id,
+    command: null,
+    passed: plan.skipped,
+    ...(plan.skipped ? { skipped: true } : {}),
+    exitCode: null,
+    timedOut: false,
+    error: null,
+    reason: plan.reason,
+  };
+}
+
+export function skipReason(run: CheckRun): string | null {
+  return "skipped" in run && run.skipped === true ? run.reason : null;
+}
+
+function list(ids: string[]): string {
+  return ids.join(", ");
+}
+
+function explainIncomplete(state: WorkState): string {
+  const recorded = state.verification;
+  const general =
+    "검증 에이전트의 마지막 답에서 판정을 읽지 못했다. 판정 줄은 정확히 하나, 실행 확인 기준의 줄은 기준마다 정확히 하나 있어야 한다.";
+  const details = [
+    recorded !== null && recorded.missing.length > 0
+      ? `줄이 없는 기준: ${list(recorded.missing)}.`
+      : "",
+    recorded !== null && recorded.duplicated.length > 0
+      ? `줄이 두 개 이상인 기준: ${list(recorded.duplicated)}.`
+      : "",
+  ].filter(Boolean);
+  return [general, ...details].join(" ");
+}
+
 function explainVerification(
   state: WorkState,
+  needed: boolean,
 ): Pick<VerificationRun, "reason" | "next"> {
-  const verdict = state.verification?.verdict;
+  const recorded = state.verification;
+  const verdict = recorded?.verdict;
   if (verdict === "pass") {
     return { reason: "검증 에이전트가 통과로 판정했다.", next: "" };
   }
   if (verdict === "issues") {
+    const failed = (recorded?.criteria ?? [])
+      .filter((criterion) => criterion.result === "fail")
+      .map((criterion) => criterion.id);
+    const detail = failed.length > 0 ? ` 실패한 기준: ${list(failed)}.` : "";
     return {
-      reason: "검증 에이전트가 문제를 찾았다.",
+      reason: `검증 에이전트가 문제를 찾았다.${detail}`,
       next: "증거 파일을 읽고 문제를 고친 뒤 새 검증 에이전트에게 넘긴다.",
+    };
+  }
+  if (!needed) {
+    return {
+      reason:
+        "판정 방법이 실행 확인인 기준이 없다. 검증 에이전트의 판정 없이 통과했다.",
+      next: "",
     };
   }
   const reason =
     verdict === "incomplete"
-      ? "검증 에이전트의 마지막 답에 판정 줄이 없거나 여러 개다."
+      ? explainIncomplete(state)
       : "이 단계의 마지막 보고 뒤에 기록된 판정이 없다. 검증 에이전트에게 넘기지 않았거나, 검증 에이전트가 턴 상한에 닿아 판정 없이 멈췄다.";
   const reports = state.reportsWithoutVerdict + 1;
   if (reports >= VERDICTLESS_REPORT_LIMIT) {
@@ -187,22 +364,28 @@ function explainVerification(
   };
 }
 
+// needed가 false면 실행 확인 기준이 없다. 이때는 판정 없이 통과한다. 검증 에이전트가 문제를 찾았으면 통과하지 않는다.
 export function checkVerification(
   state: WorkState,
   id: string,
+  needed: boolean,
 ): VerificationRun {
   const recorded = state.verification;
+  const verdict = recorded?.verdict ?? null;
+  const passed = needed ? verdict === "pass" : verdict !== "issues";
   return {
     id,
     builtin: "verification",
-    passed: recorded?.verdict === "pass",
+    passed,
+    ...(passed && verdict !== "pass" ? { skipped: true } : {}),
     exitCode: null,
     timedOut: false,
     error: null,
-    verdict: recorded?.verdict ?? null,
+    needed,
+    verdict,
     verifiedAt: recorded?.at ?? null,
     source: recorded?.evidence ?? null,
-    ...explainVerification(state),
+    ...explainVerification(state, needed),
   };
 }
 
@@ -250,6 +433,7 @@ export function approvalStatus(
 }
 
 function explainApproval(
+  state: WorkState,
   status: ApprovalStatus,
   ready: boolean,
 ): Pick<ApprovalRun, "reason" | "next"> {
@@ -262,28 +446,33 @@ function explainApproval(
       next: "실패한 다른 검사의 문제를 먼저 고친다.",
     };
   }
+  const ask = state.approval === null ? ASK_FOR_APPROVAL : ASK_FOR_REAPPROVAL;
   if (status === "waiting") {
-    return {
-      reason: "사용자의 승인을 기다리고 있다.",
-      next: ASK_FOR_APPROVAL,
-    };
+    return { reason: "사용자의 승인을 기다리고 있다.", next: ask };
   }
   return {
     reason:
       status === "changed"
         ? "승인을 요청하거나 받은 뒤에 문서가 바뀌었다. 엔진이 바뀐 문서로 승인 요청을 다시 기록했다. 이전의 승인은 쓸 수 없다."
         : "사용자가 이 문서를 승인한 기록이 없다. 엔진이 승인 요청을 기록했다.",
-    next: ASK_FOR_APPROVAL,
+    next: ask,
   };
 }
 
+// held는 승인을 받을 때까지 실행하지 않은 검사의 ID다.
 export function checkApproval(
   state: WorkState,
   id: string,
   documents: DocumentRef[],
   ready: boolean,
+  held: string[],
 ): ApprovalRun {
   const status = approvalStatus(state, documents);
+  const explained = explainApproval(state, status, ready);
+  const heldNote =
+    held.length > 0
+      ? ` 승인을 받을 때까지 이 단계의 검사 ${list(held)}를 실행하지 않았다.`
+      : "";
   return {
     id,
     builtin: "approval",
@@ -295,7 +484,118 @@ export function checkApproval(
     documents,
     requestedAt: state.approvalRequest?.at ?? null,
     approvedAt: state.approval?.at ?? null,
-    ...explainApproval(status, ready),
+    reason: `${explained.reason}${heldNote}`,
+    next: explained.next,
+  };
+}
+
+export function listTestFiles(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, inTestDir: boolean): void => {
+    let entries;
+    try {
+      entries = readdirSync(join(root, dir), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = dir === "" ? entry.name : `${dir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIRS.has(entry.name)) {
+          walk(path, inTestDir || TEST_DIRS.has(entry.name));
+        }
+      } else if (
+        entry.isFile() &&
+        (inTestDir || TEST_FILE_NAME.test(entry.name))
+      ) {
+        found.push(path);
+      }
+    }
+  };
+  walk("", false);
+  return found.sort();
+}
+
+// FR1이 FR10과 NFR1에, AC1.1.1이 AC1.1.10에 맞지 않게 앞뒤의 경계를 본다.
+function idPattern(id: string): RegExp {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![0-9]|\\.[0-9])`);
+}
+
+function readTestFile(root: string, path: string): string {
+  try {
+    const file = join(root, path);
+    if (statSync(file).size > MAX_TEST_FILE_BYTES) return "";
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+// ID는 숫자로 끝난다. 숫자를 읽은 소리의 받침으로 목적격 조사를 고른다.
+function objectParticle(id: string): string {
+  return /[2459]$/.test(id) ? "를" : "을";
+}
+
+export function checkCriteriaTests(
+  root: string,
+  id: string,
+  criteria: Criterion[],
+): CriteriaTestsRun {
+  const automated = criteria
+    .filter((criterion) => criterion.method === AUTOMATED_TEST)
+    .map((criterion) => criterion.id);
+  const base = {
+    id,
+    builtin: "criteria-tests" as const,
+    exitCode: null,
+    timedOut: false as const,
+    error: null,
+    criteria: automated,
+  };
+  if (automated.length === 0) {
+    return {
+      ...base,
+      passed: true,
+      found: {},
+      missing: [],
+      problems: [],
+      testFiles: 0,
+      reason: `판정 방법이 ${AUTOMATED_TEST}인 기준이 없다.`,
+      next: "",
+    };
+  }
+  const files = listTestFiles(root).map((path) => ({
+    path,
+    text: readTestFile(root, path),
+  }));
+  const found: Record<string, string[]> = {};
+  for (const criterion of automated) {
+    const pattern = idPattern(criterion);
+    found[criterion] = files
+      .filter((file) => pattern.test(file.text))
+      .map((file) => file.path);
+  }
+  const missing = automated.filter(
+    (criterion) => found[criterion]?.length === 0,
+  );
+  const passed = missing.length === 0;
+  return {
+    ...base,
+    passed,
+    found,
+    missing,
+    problems: missing.map(
+      (criterion) =>
+        `${criterion}${objectParticle(criterion)} 이름에 쓴 테스트가 없다.`,
+    ),
+    testFiles: files.length,
+    reason: passed
+      ? `${AUTOMATED_TEST} 기준 ${automated.length}개가 모두 테스트 파일에 있다.`
+      : `${AUTOMATED_TEST} 기준 ${missing.length}개를 이름에 쓴 테스트가 없다.`,
+    next: passed
+      ? ""
+      : "problems의 기준마다 그 ID를 이름에 쓴 테스트를 만든다. 테스트 파일은 경로에 test, tests, __tests__, e2e 폴더가 있거나 이름에 .test. 나 .spec.가 들어간 파일이다.",
   };
 }
 
@@ -313,10 +613,15 @@ export function summarizeOutput(run: CheckRun): unknown {
     const { status, reason, next } = run;
     return { status, reason, next };
   }
-  if ("builtin" in run) {
-    const { verdict, reason, next, source } = run;
-    return { verdict, reason, next, source };
+  if ("builtin" in run && run.builtin === "criteria-tests") {
+    const { reason, next, problems } = run;
+    return { reason, next, problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT) };
   }
+  if ("builtin" in run) {
+    const { needed, verdict, reason, next, source } = run;
+    return { needed, verdict, reason, next, source };
+  }
+  if (run.command === null) return { reason: run.reason };
   const stdout = run.stdout.trim();
   if (stdout.length <= SUMMARY_LIMIT) {
     try {

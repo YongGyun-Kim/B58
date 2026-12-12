@@ -5,7 +5,10 @@ import { isRecord, isStringArray } from "./errors.ts";
 import type { DocumentRef } from "./record.ts";
 
 export const WORK_DOCS_DIR = "docs/work";
+export const AUTOMATED_TEST = "자동 테스트";
+export const EXECUTION_CHECK = "실행 확인";
 export const USER_CHECK = "사용자 확인";
+export const WEAK_BASIS = "시작값";
 
 const GLOSSARY_FILE = "docs/glossary.yaml";
 const SECTIONS = [
@@ -21,10 +24,10 @@ const FUNCTIONAL = "기능 요구사항";
 const NON_FUNCTIONAL = "비기능 요구사항";
 const SIZES: Size[] = ["작음", "보통"];
 const MAXIMUM_REQUIREMENTS: Record<Size, number> = { 작음: 5, 보통: 30 };
-const METHODS = ["자동 테스트", "실행 확인", USER_CHECK];
+const METHODS = [AUTOMATED_TEST, EXECUTION_CHECK, USER_CHECK];
 const PRIORITIES = ["필수", "선택"];
 const SOURCES = ["요청", "답"];
-const BASES = ["목적", "제약", "조사", "시작값"];
+const BASES = ["목적", "제약", "조사", WEAK_BASIS];
 const DECISION_FIELDS = ["이유", "근거", "버린 선택지"];
 const BLOCK_FIELDS: Record<string, { kind: string; fields: string[] }> = {
   CN: {

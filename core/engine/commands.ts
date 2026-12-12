@@ -1,10 +1,13 @@
 import {
   approvalStatus,
   checkApproval,
+  checkCriteriaTests,
   checkSpecFormat,
   checkVerification,
+  planCommand,
   readCommandOverrides,
-  runCheck,
+  runPlannedCheck,
+  skipReason,
   summarizeOutput,
   type CheckRun,
 } from "./checks.ts";
@@ -16,6 +19,7 @@ import {
   type StageDefinition,
 } from "./definitions.ts";
 import { EngineError } from "./errors.ts";
+import { changesSince, headCommit, workChanges } from "./git.ts";
 import { takeGrant } from "./local.ts";
 import {
   appendEvent,
@@ -28,15 +32,19 @@ import {
   writeEvidence,
   type CheckRecord,
   type DocumentRef,
-  type Verdict,
+  type VerificationRecorded,
   type WorkState,
 } from "./record.ts";
 import {
+  AUTOMATED_TEST,
   documentPaths,
+  EXECUTION_CHECK,
   hashDocuments,
   sameDocuments,
   summarizeSpec,
   USER_CHECK,
+  WEAK_BASIS,
+  type Criterion,
   type SpecSummary,
 } from "./spec.ts";
 import { VERSION } from "./version.ts";
@@ -49,6 +57,17 @@ type Review = Omit<SpecSummary, "criteria"> & {
   userChecks: { id: string; then: string[] }[];
   documents: string[];
 };
+
+type SpecFacts = {
+  criteria: Criterion[];
+  automated: boolean;
+  needed: boolean;
+};
+
+export type VerdictDetails = Pick<
+  VerificationRecorded,
+  "verdict" | "criteria" | "missing" | "duplicated" | "outOfScope"
+>;
 
 function resolveWork(
   root: string,
@@ -97,10 +116,59 @@ function resolveStage(root: string, stageId: string): StageChecks {
   return { stage, checks };
 }
 
+function isBuiltin(check: CheckDefinition, builtin: BuiltinCheck): boolean {
+  return "builtin" in check && check.builtin === builtin;
+}
+
 function uses(checks: CheckDefinition[], builtin: BuiltinCheck): boolean {
-  return checks.some(
-    (check) => "builtin" in check && check.builtin === builtin,
-  );
+  return checks.some((check) => isBuiltin(check, builtin));
+}
+
+function idsWith(criteria: Criterion[], method: string): string[] {
+  return criteria
+    .filter((criterion) => criterion.method === method)
+    .map((criterion) => criterion.id);
+}
+
+// 문서를 읽지 못하면 실행 확인 기준이 있다고 본다. 이때는 형식 검사가 실패한다.
+function specFacts(root: string, work: string): SpecFacts {
+  const spec = summarizeSpec(root, work);
+  const criteria = spec?.criteria ?? [];
+  return {
+    criteria,
+    automated: idsWith(criteria, AUTOMATED_TEST).length > 0,
+    needed: spec === null || idsWith(criteria, EXECUTION_CHECK).length > 0,
+  };
+}
+
+function describeCompletion(root: string, state: WorkState) {
+  const spec = summarizeSpec(root, state.id);
+  const criteria = spec?.criteria ?? [];
+  const final = state.lastReport;
+  const verdicts = final?.verification?.criteria ?? [];
+  const notes = (result: string) =>
+    verdicts
+      .filter((item) => item.result === result)
+      .map(({ id, note }) => ({ id, note }));
+  return {
+    purpose: spec?.purpose ?? null,
+    tested: idsWith(criteria, AUTOMATED_TEST),
+    verified: notes("pass"),
+    unverified: notes("unverified"),
+    userChecks: criteria
+      .filter((criterion) => criterion.method === USER_CHECK)
+      .map(({ id, then }) => ({ id, then })),
+    skippedChecks: (final?.checks ?? []).flatMap((check) =>
+      check.skipped === true
+        ? [{ id: check.id, reason: check.reason ?? "" }]
+        : [],
+    ),
+    outOfScope: final?.verification?.outOfScope ?? [],
+    weakDecisions: (spec?.decisions ?? [])
+      .filter((decision) => decision.basis === WEAK_BASIS)
+      .map(({ id, text }) => ({ id, text })),
+    ...workChanges(root, state.base, state.dirty ?? []),
+  };
 }
 
 function describeReview(root: string, work: string): Review | null {
@@ -124,7 +192,8 @@ function describeApproval(state: WorkState, documents: DocumentRef[]) {
       "승인을 요청하거나 받은 뒤에 문서가 바뀌었다. b58 report를 다시 실행한다.",
     waiting:
       "사용자의 승인을 기다리고 있다. 문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. 사용자가 승인하면 그 턴에서 b58 approve를 실행한다.",
-    approved: "사용자가 문서를 승인했다. b58 report를 실행한다.",
+    approved:
+      "사용자가 지금의 문서를 승인했다. 이 단계의 일을 마치면 b58 report를 실행한다.",
   };
   return {
     status,
@@ -136,27 +205,42 @@ function describeApproval(state: WorkState, documents: DocumentRef[]) {
 
 export function next(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
-  const summary = { id: state.id, title: state.title };
+  const target = { id: state.id, title: state.title };
   if (state.current === null) {
-    return { work: summary, done: true, completedAt: state.completedAt };
+    return {
+      work: target,
+      done: true,
+      completedAt: state.completedAt,
+      summary: describeCompletion(root, state),
+    };
   }
   const { stage, checks } = resolveStage(root, state.current);
+  const facts = specFacts(root, state.id);
   const last = state.lastReport;
   const written = hashDocuments(root, state.id);
   return {
-    work: summary,
+    work: target,
     done: false,
     stage: { id: stage.id, title: stage.title },
     instruction: stage.instruction,
-    checks,
+    checks: checks.map((check) =>
+      "builtin" in check ? check : planCommand(root, check, facts.automated),
+    ),
     ...(uses(checks, "spec-format") || written.length > 0
       ? { documents: documentPaths(state.id) }
       : {}),
     ...(uses(checks, "approval")
       ? { approval: describeApproval(state, written) }
       : {}),
+    ...(uses(checks, "verification")
+      ? {
+          verification: {
+            needed: facts.needed,
+            recorded: state.verification,
+          },
+        }
+      : {}),
     lastAttempt: last !== null && last.stage === stage.id ? last : null,
-    verification: state.verification,
     after:
       "일을 마치면 b58 report를 실행한다. 엔진이 검사를 실행하고 이 단계의 완료를 판정한다.",
   };
@@ -187,6 +271,9 @@ export function start(
     );
   }
   const stages = loadStages(loadChecks()).map((stage) => stage.id);
+  // 시작할 때 이미 바뀌어 있던 파일은 이 작업의 변경이 아니다. 기록을 만들기 전에 계산한다.
+  const head = headCommit(root);
+  const dirty = head === null ? null : changesSince(root, head);
   appendEvent(root, work, {
     seq: 1,
     at: new Date().toISOString(),
@@ -195,37 +282,51 @@ export function start(
     title: title.trim(),
     stages,
     engine: VERSION,
+    base: head,
+    dirty,
   });
   return next(root, work);
 }
 
+// 문서가 승인받은 것과 다르면 형식 검사만 실행하고 승인을 요청한다. 다른 검사는 승인을 받은 뒤에 실행한다.
 function runChecks(
   root: string,
   state: WorkState,
   checks: CheckDefinition[],
 ): { runs: CheckRun[]; request: DocumentRef[] | null } {
-  const documents = uses(checks, "approval")
-    ? hashDocuments(root, state.id)
-    : [];
+  const gate = checks.find((check) => isBuiltin(check, "approval"));
+  const documents = gate === undefined ? [] : hashDocuments(root, state.id);
+  const holding =
+    gate !== undefined && approvalStatus(state, documents) !== "approved";
+  const facts = specFacts(root, state.id);
   const others = new Map<string, CheckRun>();
+  const held: string[] = [];
   for (const check of checks) {
-    if (!("builtin" in check)) {
-      others.set(check.id, runCheck(root, check.id, check.command));
+    if (check === gate) continue;
+    if (holding && !isBuiltin(check, "spec-format")) {
+      held.push(check.id);
+    } else if (!("builtin" in check)) {
+      const plan = planCommand(root, check, facts.automated);
+      others.set(check.id, runPlannedCheck(root, plan));
     } else if (check.builtin === "verification") {
-      others.set(check.id, checkVerification(state, check.id));
+      others.set(check.id, checkVerification(state, check.id, facts.needed));
     } else if (check.builtin === "spec-format") {
       others.set(check.id, checkSpecFormat(root, state.id, check.id));
+    } else if (check.builtin === "criteria-tests") {
+      others.set(check.id, checkCriteriaTests(root, check.id, facts.criteria));
     }
   }
   const ready = [...others.values()].every((run) => run.passed);
-  const gate = checks.find(
-    (check) => "builtin" in check && check.builtin === "approval",
-  );
   const approval =
-    gate === undefined ? null : checkApproval(state, gate.id, documents, ready);
+    gate === undefined
+      ? null
+      : checkApproval(state, gate.id, documents, ready, held);
   const asks = approval?.status === "none" || approval?.status === "changed";
   return {
-    runs: checks.flatMap((check) => others.get(check.id) ?? approval ?? []),
+    runs: checks.flatMap(
+      (check) =>
+        others.get(check.id) ?? (check === gate ? approval : null) ?? [],
+    ),
     request: ready && asks && documents.length > 0 ? documents : null,
   };
 }
@@ -315,12 +416,21 @@ export function report(root: string, work: string | undefined) {
         "b58 report를 다시 실행한다.",
       );
     }
-    const written: CheckRecord[] = runs.map((run) => ({
-      id: run.id,
-      passed: run.passed,
-      exitCode: run.exitCode,
-      evidence: writeEvidence(root, state.id, `${nextSeq}-${run.id}.json`, run),
-    }));
+    const written: CheckRecord[] = runs.map((run) => {
+      const skipped = skipReason(run);
+      return {
+        id: run.id,
+        passed: run.passed,
+        exitCode: run.exitCode,
+        evidence: writeEvidence(
+          root,
+          state.id,
+          `${nextSeq}-${run.id}.json`,
+          run,
+        ),
+        ...(skipped === null ? {} : { skipped: true, reason: skipped }),
+      };
+    });
     appendEvent(root, state.id, {
       seq: nextSeq,
       at: new Date().toISOString(),
@@ -380,26 +490,59 @@ export function report(root: string, work: string | undefined) {
           : "실패한 검사가 알려 준 문제를 고친 뒤 b58 report를 다시 실행한다.",
     };
   }
-  const following = readWork(root, state.id).state.current;
+  const after = readWork(root, state.id).state;
+  const following = after.current;
   return {
     ...result,
     waitingFor: null,
     review: null,
     nextStage: following,
+    ...(following === null ? { summary: describeCompletion(root, after) } : {}),
     next:
       following === null
-        ? "작업의 모든 단계가 끝났다."
+        ? "작업의 모든 단계가 끝났다. summary를 사용자에게 보고한다."
         : "b58 next를 실행해 다음 단계의 지시문을 받는다.",
+  };
+}
+
+export function brief(root: string, work: string | undefined) {
+  const { state } = resolveWork(root, work);
+  const spec = summarizeSpec(root, state.id);
+  if (spec === null) {
+    throw new EngineError(
+      "spec-unavailable",
+      `작업 ${state.id}의 요구사항 문서가 없거나 형식 검사를 통과하지 않는다.`,
+      "b58 report로 형식 검사의 문제를 확인하고 고친다.",
+    );
+  }
+  return {
+    work: { id: state.id, title: state.title },
+    purpose: spec.purpose,
+    size: spec.size,
+    criteria: spec.criteria
+      .filter((criterion) => criterion.method === EXECUTION_CHECK)
+      .map(({ id, requirements, given, when, then }) => ({
+        id,
+        requirements,
+        given,
+        when,
+        then,
+      })),
+    tests: idsWith(spec.criteria, AUTOMATED_TEST),
+    userChecks: idsWith(spec.criteria, USER_CHECK),
+    ...workChanges(root, state.base, state.dirty ?? []),
+    documents: hashDocuments(root, state.id).map((document) => document.path),
   };
 }
 
 export function recordVerification(
   root: string,
   work: string,
-  verdict: Verdict,
+  details: VerdictDetails,
   agent: string | null,
   message: string,
 ): void {
+  const { verdict, criteria, missing, duplicated, outOfScope } = details;
   withWorkLock(root, work, () => {
     const { state, nextSeq } = readWork(root, work);
     if (state.current === null) return;
@@ -416,6 +559,10 @@ export function recordVerification(
       verdict,
       agent,
       evidence,
+      criteria,
+      missing,
+      duplicated,
+      outOfScope,
     });
   });
 }

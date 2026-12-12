@@ -1,0 +1,5 @@
+{
+  "id": "typecheck",
+  "title": "타입 검사",
+  "detect": [{ "script": "typecheck" }]
+}

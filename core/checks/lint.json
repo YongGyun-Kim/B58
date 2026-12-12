@@ -1,5 +1,11 @@
 {
   "id": "lint",
   "title": "lint",
-  "command": ["node", "tools/lint.mjs", "--json"]
+  "detect": [
+    {
+      "file": "tools/lint.mjs",
+      "command": ["node", "tools/lint.mjs", "--json"]
+    },
+    { "script": "lint" }
+  ]
 }
