@@ -197,9 +197,11 @@ test("검증 에이전트 정의의 이름과 턴 상한은 엔진과 본문에 
   expect(body).toContain(`상한은 ${meta.maxTurns}턴이다`);
   expect(body).toContain(`\`maxTurns: ${meta.maxTurns}\``);
   const tools = String(meta.disallowedTools).split(/,\s*/);
-  for (const tool of ["Agent", "Task", "Edit", "Write", "NotebookEdit"]) {
+  for (const tool of ["Agent", "Task", "Edit", "MultiEdit", "NotebookEdit"]) {
     expect(tools).toContain(tool);
   }
+  // 임시 파일은 Write로 만든다. 프로젝트 안에 쓰는 호출은 PreToolUse 훅이 거부한다.
+  expect(tools).not.toContain("Write");
 });
 
 test("스킬은 사용자가 입력할 때만 실행된다", () => {
