@@ -277,6 +277,35 @@ test("요구사항 문장 끝에 출처를 쓰고 결정 ID는 결정 섹션에 
   expect(cited).toEqual([]);
 });
 
+test("근거가 조사인 결정은 이유에 본 파일이나 주소를 쓴다", () => {
+  const research = (reason: string) =>
+    check(
+      withDecision(
+        REQUIREMENTS,
+        DECISION.replace("근거: 시작값", "근거: 조사").replace(
+          "사용자가 매일 다시 로그인하지 않는다.",
+          reason,
+        ),
+      ),
+    );
+
+  expect(
+    research("다른 서비스도 14일을 쓴다.").map(({ rule }) => rule),
+  ).toEqual(["결정"]);
+  expect(research("다른 서비스도 14일을 쓴다.")[0]?.message).toContain(
+    "본 파일의 경로나 주소",
+  );
+  expect(
+    research("기존 세션 코드가 14일을 쓴다. 본 파일: `auth/session.ts`"),
+  ).toEqual([]);
+  expect(research("기존 세션 코드가 14일을 쓴다(auth/session.ts).")).toEqual(
+    [],
+  );
+  expect(
+    research("표준 문서가 14일을 권한다. https://example.com/session"),
+  ).toEqual([]);
+});
+
 test("결정에는 이유, 근거, 버린 선택지를 쓰고 근거는 넷 중 하나다", () => {
   const uncited = check(withDecision(REQUIREMENTS));
   const listed = check(

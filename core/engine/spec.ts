@@ -27,8 +27,12 @@ const MAXIMUM_REQUIREMENTS: Record<Size, number> = { 작음: 5, 보통: 30 };
 const METHODS = [AUTOMATED_TEST, EXECUTION_CHECK, USER_CHECK];
 const PRIORITIES = ["필수", "선택"];
 const SOURCES = ["요청", "답"];
-const BASES = ["목적", "제약", "조사", WEAK_BASIS];
+const RESEARCH_BASIS = "조사";
+const BASES = ["목적", "제약", RESEARCH_BASIS, WEAK_BASIS];
 const DECISION_FIELDS = ["이유", "근거", "버린 선택지"];
+// 조사한 근거에는 본 것이 있어야 한다. 주소, 백틱으로 쓴 이름, 확장자가 있는 파일 이름 중 하나를 찾는다.
+const SOURCE_REFERENCE =
+  /https?:\/\/\S+|`[^`]+`|[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4}(?![\w])/;
 const BLOCK_FIELDS: Record<string, { kind: string; fields: string[] }> = {
   CN: {
     kind: "제약",
@@ -121,7 +125,7 @@ const SENTENCE_RULES: { rule: string; pattern: RegExp; message: string }[] = [
 
 const NOT_CHECKED = [
   "출처 표시가 사실과 맞는지는 검사하지 않는다. 표시의 형식과 결정 ID가 있는지만 본다.",
-  "결정의 근거가 사실과 맞는지는 검사하지 않는다. 근거가 목적, 제약, 조사, 시작값 중 하나인지만 본다.",
+  "결정의 근거가 사실과 맞는지는 검사하지 않는다. 근거가 목적, 제약, 조사, 시작값 중 하나인지와, 조사일 때 이유에 파일 경로나 주소가 있는지만 본다.",
   "크기가 작업에 맞는지는 검사하지 않는다. 크기마다 기능 요구사항과 비기능 요구사항의 수만 본다.",
   "판정 방법이 기준에 맞는지는 검사하지 않는다. 에이전트가 실행해서 볼 수 있는 결과에 사용자 확인을 썼는지는 보지 않는다.",
   "필요한 동작이 빠졌는지와 요구사항끼리 어긋나는지는 검사하지 않는다.",
@@ -633,6 +637,18 @@ function readDecision(item: Item, report: Report): Decision {
       basis.line,
       "결정",
       `${item.id}의 "근거"는 ${BASES.join(", ")} 중 하나다. 근거가 약하면 시작값을 쓴다.`,
+    );
+  }
+  const reason = fields.get("이유");
+  if (
+    basis?.value === RESEARCH_BASIS &&
+    isFilled(reason) &&
+    !SOURCE_REFERENCE.test(fieldText(reason))
+  ) {
+    report(
+      reason.line,
+      "결정",
+      `${item.id}의 근거가 조사다. "이유"에 본 파일의 경로나 주소를 쓴다. 본 것이 없으면 근거를 ${WEAK_BASIS}으로 바꾼다.`,
     );
   }
   return {
