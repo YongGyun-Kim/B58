@@ -34,8 +34,8 @@ const USAGE = `b58 <명령> [옵션]
   ${HOOK_NAMES.join(", ")}
 
 종료 코드
-  0  명령이 끝났다
-  1  report의 검사가 실패해서 단계가 넘어가지 않았다
+  0  명령이 끝났다. report는 단계가 넘어갔거나, 고칠 것이 없고 사용자의 승인을 기다린다
+  1  report의 검사가 문제를 찾았다. 문제를 고친 뒤 다시 실행한다
   2  명령을 실행하지 못했다
 
 hook의 종료 코드는 Claude Code의 규약을 따른다
@@ -140,7 +140,7 @@ async function main(args: string[]): Promise<number> {
   if (command === "report") {
     const result = report(root, values.work);
     print(result);
-    return result.passed ? 0 : 1;
+    return result.passed || result.waitingFor !== null ? 0 : 1;
   }
   if (command === "approve") {
     print(approve(root, values.work));

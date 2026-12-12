@@ -336,8 +336,15 @@ export function report(root: string, work: string | undefined) {
       (run) => "builtin" in run && run.builtin === "approval",
     );
     const onlyApproval = runs.every((run) => run.passed || run === approval);
+    // 승인 요청이 기록되어 있고 승인만 남았으면 고칠 것이 없다. 사용자의 답을 기다리는 상태다.
+    const waiting =
+      approval !== undefined &&
+      "status" in approval &&
+      onlyApproval &&
+      (request !== null || approval.status === "waiting");
     return {
       ...result,
+      waitingFor: waiting ? ("approval" as const) : null,
       next:
         approval !== undefined && "next" in approval && onlyApproval
           ? approval.next
@@ -347,6 +354,7 @@ export function report(root: string, work: string | undefined) {
   const following = readWork(root, state.id).state.current;
   return {
     ...result,
+    waitingFor: null,
     nextStage: following,
     next:
       following === null
