@@ -658,24 +658,24 @@ test("크기가 작음이면 요구사항 아래의 Given, When, Then 줄에서�
   expect(rules(problems)).toEqual(["A1"]);
 });
 
-test("크기가 작음이면 기능 요구사항과 비기능 요구사항이 5개 이하다", () => {
-  const five = checkSmall(withSmallRequirements(5));
-  const six = checkSmall(withSmallRequirements(6));
-  const fiveWithBlock = checkSmall(
+test("크기가 작음이면 기능 요구사항과 비기능 요구사항이 10개 이하다", () => {
+  const ten = checkSmall(withSmallRequirements(10));
+  const eleven = checkSmall(withSmallRequirements(11));
+  const tenWithBlock = checkSmall(
     withBlock(
-      withSmallRequirements(5),
+      withSmallRequirements(10),
       "### ET1\n\n- 종류: 기타\n- 문장: 시스템은 오류 메시지를 한국어로 표시한다.\n- 근거: 사용자가 한국어를 쓴다.\n- 예시:\n  - 비밀번호가 틀림 → 한국어 안내\n  - 이메일 주소가 없음 → 한국어 안내\n- 판정 방법: 실행 확인\n- 우선순위: 필수",
     ),
   );
 
-  expect(five).toEqual([]);
-  expect(fiveWithBlock).toEqual([]);
-  expect(messages(six)).toEqual([
+  expect(ten).toEqual([]);
+  expect(tenWithBlock).toEqual([]);
+  expect(messages(eleven)).toEqual([
     expect.stringContaining(
-      "크기가 작음인데 기능 요구사항과 비기능 요구사항이 6개다",
+      "크기가 작음인데 기능 요구사항과 비기능 요구사항이 11개다",
     ),
   ]);
-  expect(rules(six)).toEqual(["크기"]);
+  expect(rules(eleven)).toEqual(["크기"]);
 });
 
 test("크기가 보통이면 요구사항 아래에 Given, When, Then, 판정 방법 줄을 쓰지 않는다", () => {
