@@ -85,6 +85,7 @@ export type ApprovalRequested = {
   type: "approval-requested";
   stage: string;
   documents: DocumentRef[];
+  snapshot: SpecSnapshot | null;
 };
 
 export type StageApproved = {
@@ -134,6 +135,12 @@ export type WorkState = {
     stage: string;
     documents: DocumentRef[];
   } | null;
+  // 이 작업의 모든 승인 요청이다. 승인 전에 문서를 고쳤을 때 앞의 요청과 비교하는 데 쓴다.
+  requests: {
+    seq: number;
+    documents: DocumentRef[];
+    snapshot: SpecSnapshot | null;
+  }[];
   approval: {
     at: string;
     stage: string;
@@ -318,8 +325,15 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
   }
   if (data.type === "approval-requested") {
     const { stage, documents } = data;
-    if (typeof stage === "string" && isDocumentList(documents)) {
-      return { seq, at, type: "approval-requested", stage, documents };
+    // 이전 버전의 엔진은 문서의 요약을 쓰지 않았다. 요약이 없으면 null로 읽는다.
+    const snapshot = data.snapshot ?? null;
+    if (
+      typeof stage === "string" &&
+      isDocumentList(documents) &&
+      (snapshot === null || isSpecSnapshot(snapshot))
+    ) {
+      const type = "approval-requested";
+      return { seq, at, type, stage, documents, snapshot };
     }
   }
   if (data.type === "stage-approved") {
@@ -373,6 +387,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     verification: null,
     reportsWithoutVerdict: 0,
     approvalRequest: null,
+    requests: [],
     approval: null,
   };
   for (const event of events.slice(1)) {
@@ -385,8 +400,9 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       continue;
     }
     if (event.type === "approval-requested") {
-      const { seq, at, stage, documents } = event;
+      const { seq, at, stage, documents, snapshot } = event;
       state.approvalRequest = { seq, at, stage, documents };
+      state.requests.push({ seq, documents, snapshot });
       continue;
     }
     if (event.type === "stage-approved") {

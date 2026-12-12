@@ -112,7 +112,8 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
       "docs/work/add-login/stories.md",
     ],
     changes: null,
-    changesReason: "사용자가 승인한 문서가 없다. 처음 승인을 요청한다.",
+    changesReason:
+      "사용자가 승인한 문서와 앞에서 승인을 요청한 다른 문서가 없다. 처음 승인을 요청하는 문서다.",
   });
   expect(types()).toEqual([
     "work-started",
