@@ -1,5 +1,5 @@
 import { join, relative, resolve, sep } from "node:path";
-import { VERIFIER_AGENT } from "./checks.ts";
+import { approvalStatus, VERIFIER_AGENT } from "./checks.ts";
 import { recordVerification, WORK_ID } from "./commands.ts";
 import { loadChecks, loadStages, stageHasBuiltin } from "./definitions.ts";
 import { isRecord } from "./errors.ts";
@@ -14,9 +14,12 @@ import {
   findRoot,
   listOpenWorks,
   RECORD_DIR,
+  type CriterionResult,
+  type CriterionVerdict,
   type Verdict,
   type WorkState,
 } from "./record.ts";
+import { EXECUTION_CHECK, hashDocuments, summarizeSpec } from "./spec.ts";
 import { isHostPrompt, transcriptOrigin } from "./turn.ts";
 
 export const HOOK_NAMES = [
@@ -37,6 +40,7 @@ const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const PROGRESS_COMMANDS = ["start", "next", "report", "approve"];
 const ENGINE_COMMANDS = [
   ...PROGRESS_COMMANDS,
+  "brief",
   "status",
   "update",
   "init",
@@ -51,9 +55,20 @@ const FINISHED_TASK =
 const NOT_WAITED_TASK_TYPES = ["shell"];
 const VERDICT_LINE = /^판정\s*[:：]\s*(통과|문제\s*있음)\s*\.?$/;
 const WORK_LINE = /^작업\s*[:：]\s*(\S+)$/;
+const CRITERION_LINE =
+  /^([A-Z]+\d+(?:\.\d+)*)\s*[:：]\s*(통과|실패|확인\s*못\s*함)(?=$|[\s.,。:：-])\s*[.,。:：-]?\s*(.*)$/;
+const OUT_OF_SCOPE_TITLE = /^[\s>#]*범위\s*밖\s*변경\s*[:：]?\s*$/;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+const ITEM_DECORATION = /\*\*|`/g;
 const WORK_OPTION = "--work";
 const DECORATION = /[*`_]/g;
 const LINE_PREFIX = /^[\s>#-]+/;
+const EMPTY_ITEM = /^없음\.?$/;
+const RESULTS: Record<string, CriterionResult> = {
+  통과: "pass",
+  실패: "fail",
+  "확인 못 함": "unverified",
+};
 
 const DENY_RECORD_FILE = `${RECORD_DIR} 폴더의 파일은 엔진만 쓴다. 이 호출을 거부했다. 검사 명령을 바꿔야 하면 사용자에게 요청한다. 작업을 이어서 하려면 b58 next를 실행한다.`;
 const DENY_RECORD_SHELL = `${RECORD_DIR}이 들어 있는 셸 명령을 거부했다. 기록을 읽을 때는 Read 도구나 b58 status를 쓴다.`;
@@ -238,11 +253,17 @@ function stop(input: HookInput): HookResult {
     ? input.background_tasks
     : [];
   if (tasks.some(isWaitedTask)) return ALLOW;
-  const open = listOpenWorks(place.root).filter(
+  const root = place.root;
+  // 사용자의 승인을 기다리는 작업 때문에는 막지 않는다. 승인받은 문서 그대로면 막는다.
+  const waitsForApproval = (state: WorkState): boolean =>
+    state.current !== null &&
+    stageHasBuiltin(state.current, "approval") &&
+    approvalStatus(state, hashDocuments(root, state.id)) !== "approved";
+  const open = listOpenWorks(root).filter(
     ({ state }) =>
       known.works.includes(state.id) &&
       state.current !== null &&
-      !stageHasBuiltin(state.current, "approval"),
+      !waitsForApproval(state),
   );
   if (open.length === 0) return ALLOW;
   const progress = open
@@ -256,33 +277,89 @@ function stop(input: HookInput): HookResult {
   return { code: 0, stdout: JSON.stringify({ decision: "block", reason }) };
 }
 
-export function parseVerdict(message: string): {
+export type ParsedVerdict = {
   verdict: Verdict;
   work: string | null;
-} {
-  const lines = message
-    .split("\n")
-    .map((line) =>
-      line.replace(DECORATION, "").replace(LINE_PREFIX, "").trim(),
-    );
+  criteria: CriterionVerdict[];
+  missing: string[];
+  duplicated: string[];
+  outOfScope: string[];
+};
+
+function readOutOfScope(raw: string[]): string[] {
+  const start = raw.findIndex((line) =>
+    OUT_OF_SCOPE_TITLE.test(line.replace(ITEM_DECORATION, "")),
+  );
+  if (start === -1) return [];
+  const items: string[] = [];
+  for (const line of raw.slice(start + 1)) {
+    if (line.trim() === "") continue;
+    const item = LIST_ITEM.exec(line);
+    if (item === null) break;
+    const text = (item[1] ?? "").replace(ITEM_DECORATION, "").trim();
+    if (text !== "" && !EMPTY_ITEM.test(text)) items.push(text);
+  }
+  return items;
+}
+
+// expected는 판정 방법이 실행 확인인 기준의 ID다. 기준마다 줄이 정확히 하나 있어야 판정으로 친다.
+export function parseVerdict(
+  message: string,
+  expected: string[] = [],
+): ParsedVerdict {
+  const raw = message.split("\n");
+  const lines = raw.map((line) =>
+    line.replace(DECORATION, "").replace(LINE_PREFIX, "").trim(),
+  );
   const verdicts: Verdict[] = lines.flatMap((line) => {
     const match = VERDICT_LINE.exec(line);
     if (match === null) return [];
     return [match[1] === "통과" ? "pass" : "issues"];
   });
   const works = lines.flatMap((line) => WORK_LINE.exec(line)?.[1] ?? []);
+  const written = lines.flatMap((line, index): CriterionVerdict[] => {
+    const match = CRITERION_LINE.exec(line);
+    if (match === null) return [];
+    const word = (match[2] ?? "").replace(/\s+/g, " ");
+    const result = RESULTS[word] ?? "unverified";
+    // 근거에는 경로가 들어간다. 밑줄을 지우지 않은 줄에서 근거를 읽는다.
+    const light = (raw[index] ?? "")
+      .replace(ITEM_DECORATION, "")
+      .replace(LINE_PREFIX, "")
+      .trim();
+    const note = CRITERION_LINE.exec(light)?.[3] ?? match[3] ?? "";
+    return [{ id: match[1] ?? "", result, note: note.trim() }];
+  });
+  const linesOf = (id: string) => written.filter((item) => item.id === id);
+  const missing = expected.filter((id) => linesOf(id).length === 0);
+  const duplicated = expected.filter((id) => linesOf(id).length > 1);
+  const criteria = expected.flatMap((id) => {
+    const found = linesOf(id);
+    return found.length === 1 ? found : [];
+  });
   const [only, ...others] = verdicts;
   const single = only !== undefined && others.length === 0;
-  return { verdict: single ? only : "incomplete", work: works[0] ?? null };
+  let verdict: Verdict = single ? only : "incomplete";
+  if (missing.length > 0 || duplicated.length > 0) verdict = "incomplete";
+  if (verdict === "pass" && criteria.some((item) => item.result === "fail")) {
+    verdict = "issues";
+  }
+  return {
+    verdict,
+    work: works[0] ?? null,
+    criteria,
+    missing,
+    duplicated,
+    outOfScope: readOutOfScope(raw),
+  };
 }
 
 function subagentStop(input: HookInput): HookResult {
   if (input.agent_type !== VERIFIER_AGENT) return ALLOW;
   const place = rootOf(input);
   if (place === null) return ALLOW;
-  const { verdict, work } = parseVerdict(
-    text(input.last_assistant_message) ?? "",
-  );
+  const message = text(input.last_assistant_message) ?? "";
+  const { work } = parseVerdict(message);
   const candidates = listOpenWorks(place.root)
     .map((item) => item.state)
     .filter(
@@ -298,9 +375,12 @@ function subagentStop(input: HookInput): HookResult {
         : undefined
       : candidates.find((state) => state.id === work);
   if (target === undefined) return ALLOW;
+  const expected = (summarizeSpec(place.root, target.id)?.criteria ?? [])
+    .filter((criterion) => criterion.method === EXECUTION_CHECK)
+    .map((criterion) => criterion.id);
+  const parsed = parseVerdict(message, expected);
   const agent = text(input.agent_id);
-  const message = text(input.last_assistant_message) ?? "";
-  recordVerification(place.root, target.id, verdict, agent, message);
+  recordVerification(place.root, target.id, parsed, agent, message);
   return ALLOW;
 }
 

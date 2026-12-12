@@ -13,16 +13,22 @@ import { join } from "node:path";
 import { engineCalls, parseVerdict } from "../core/engine/hooks.ts";
 import {
   b58,
+  checkOf,
   CLI,
   hook,
   makeProject,
+  REQUIREMENTS,
   run,
+  RUN_STORIES,
   startDeveloping,
   useLintCommand,
   verifierStops,
 } from "./helpers.ts";
 
 const SESSION = "session-1";
+const CHECKED =
+  "- AC1.1.2: 통과. 틀린 비밀번호로 로그인을 요청하고 세션이 없는 것을 봤다";
+const PASS = `판정: 통과\n\n기준\n${CHECKED}`;
 
 let project = "";
 
@@ -51,7 +57,7 @@ function stops(extra: object = {}) {
 }
 
 function startWork(id = "add-login"): void {
-  startDeveloping(project, id);
+  startDeveloping(project, id, "로그인", REQUIREMENTS, RUN_STORIES);
 }
 
 function reachVerify(id = "add-login"): void {
@@ -232,7 +238,7 @@ test("넘긴 에이전트를 기다리는 동안에는 종료를 막지 않는�
 test("열린 작업이 없으면 종료를 막지 않는다", () => {
   reachVerify();
   bash("b58 next");
-  verifierStops(project, "판정: 통과");
+  verifierStops(project, PASS);
   b58(project, "report");
 
   expect(stops().decision).toBeNull();
@@ -255,7 +261,7 @@ test("이 세션이 다루지 않은 작업 때문에 종료를 막지 않는다
 
   const mine = stops();
   b58(project, "report", "--work", "add-login");
-  verifierStops(project, "판정: 통과\n작업: add-login");
+  verifierStops(project, `판정: 통과\n작업: add-login\n${CHECKED}`);
   b58(project, "report", "--work", "add-login");
   const afterMine = stops();
 
@@ -289,21 +295,21 @@ test("검증 에이전트의 통과 판정이 있어야 검증 단계가 통과�
   reachVerify();
 
   const without = b58(project, "report");
-  verifierStops(project, "판정: 통과\n작업: add-login\n\n확인한 것\n- 없음");
+  verifierStops(project, `판정: 통과\n작업: add-login\n\n기준\n${CHECKED}`);
   const directive = b58(project, "next").json;
   const passed = b58(project, "report");
 
   expect(without.code).toBe(1);
-  const missing = without.json.checks[1];
-  expect(missing.id).toBe("verification");
-  expect(missing.output.verdict).toBeNull();
-  expect(missing.output.next).toContain("b58-verifier");
-  expect(directive.checks[1]).toEqual({
+  const missing = checkOf(without.json, "verification");
+  expect(missing.output?.verdict).toBeNull();
+  expect(missing.output?.next).toContain("b58-verifier");
+  expect(directive.checks.at(-1)).toEqual({
     id: "verification",
     title: "검증 에이전트의 판정",
     builtin: "verification",
   });
-  expect(directive.verification.verdict).toBe("pass");
+  expect(directive.verification.needed).toBe(true);
+  expect(directive.verification.recorded.verdict).toBe("pass");
   expect(passed.code).toBe(0);
   expect(passed.json.nextStage).toBeNull();
   expect(events().map((event) => event.type)).toEqual([
@@ -317,17 +323,18 @@ test("검증 에이전트의 통과 판정이 있어야 검증 단계가 통과�
 
 test("판정의 증거로 검증 에이전트의 마지막 답을 남긴다", () => {
   reachVerify();
-  const message = "판정: 문제 있음\n\n문제\n- 로그인 버튼이 동작하지 않는다";
+  const message =
+    "판정: 문제 있음\n\n기준\n- AC1.1.2: 실패. 로그인 버튼이 동작하지 않는다\n\n문제\n- 로그인 버튼이 동작하지 않는다";
 
   verifierStops(project, message);
   const { code, json } = b58(project, "report");
 
   expect(code).toBe(1);
-  const check = json.checks[1];
-  expect(check.output.verdict).toBe("issues");
-  expect(check.output.next).toContain("새 검증 에이전트");
+  const check = checkOf(json, "verification");
+  expect(check.output?.verdict).toBe("issues");
+  expect(check.output?.next).toContain("새 검증 에이전트");
   const evidence = JSON.parse(
-    readFileSync(join(project, check.output.source), "utf8"),
+    readFileSync(join(project, String(check.output?.source)), "utf8"),
   );
   expect(evidence).toEqual({
     verdict: "issues",
@@ -339,50 +346,52 @@ test("판정의 증거로 검증 에이전트의 마지막 답을 남긴다", ()
 test("판정 줄이 없는 결과는 판정으로 치지 않는다", () => {
   reachVerify();
 
+  const output = () =>
+    checkOf(b58(project, "report").json, "verification").output;
   verifierStops(project, "확인을 다 하지 못했다.");
-  const first = b58(project, "report").json.checks[1].output;
-  verifierStops(project, "판정: 통과\n다시 보니\n판정: 문제 있음");
-  const second = b58(project, "report").json.checks[1].output;
+  const first = output();
+  verifierStops(project, `판정: 통과\n다시 보니\n판정: 문제 있음\n${CHECKED}`);
+  const second = output();
 
-  expect(first.verdict).toBe("incomplete");
-  expect(first.next).toContain("한 번만 넘기고");
-  expect(second.verdict).toBe("incomplete");
-  expect(second.next).toContain("사용자에게 보고하고 멈춘다");
+  expect(first?.verdict).toBe("incomplete");
+  expect(first?.next).toContain("한 번만 넘기고");
+  expect(second?.verdict).toBe("incomplete");
+  expect(second?.next).toContain("사용자에게 보고하고 멈춘다");
   expect(b58(project, "next").json.stage.id).toBe("11-verify");
 });
 
 test("판정 없이 실패한 보고가 연속 두 번이면 사용자에게 보고하라고 알린다", () => {
   reachVerify();
-  const output = () => b58(project, "report").json.checks[1].output;
+  const output = () =>
+    checkOf(b58(project, "report").json, "verification").output;
 
   const first = output();
   const second = output();
-  verifierStops(project, "판정: 문제 있음");
+  verifierStops(project, `판정: 문제 있음\n${CHECKED}`);
   const afterVerdict = output();
   const third = output();
 
-  expect(first.reason).toContain("턴 상한에 닿아 판정 없이 멈췄다");
-  expect(first.next).toContain("한 번만 넘기고");
-  expect(first.next).toContain("이어서 시키지 않는다");
-  expect(second.next).toContain("연속 2번이다");
-  expect(afterVerdict.verdict).toBe("issues");
-  expect(third.next).toContain("한 번만 넘기고");
+  expect(first?.reason).toContain("턴 상한에 닿아 판정 없이 멈췄다");
+  expect(first?.next).toContain("한 번만 넘기고");
+  expect(first?.next).toContain("이어서 시키지 않는다");
+  expect(second?.next).toContain("연속 2번이다");
+  expect(afterVerdict?.verdict).toBe("issues");
+  expect(third?.next).toContain("한 번만 넘기고");
 });
 
 test("실패한 보고 뒤에는 그 앞의 판정을 쓰지 않는다", () => {
   reachVerify();
-  verifierStops(project, "판정: 통과");
+  verifierStops(project, PASS);
   writeFileSync(join(project, "lint-fails"), "");
   const lintFailed = b58(project, "report");
   rmSync(join(project, "lint-fails"));
 
   const stale = b58(project, "report");
 
-  expect(
-    lintFailed.json.checks.map((c: { passed: boolean }) => c.passed),
-  ).toEqual([false, true]);
+  expect(checkOf(lintFailed.json, "lint").passed).toBe(false);
+  expect(checkOf(lintFailed.json, "verification").passed).toBe(true);
   expect(stale.code).toBe(1);
-  expect(stale.json.checks[1].output.verdict).toBeNull();
+  expect(checkOf(stale.json, "verification").output?.verdict).toBeNull();
 });
 
 test("검사를 실행하는 동안 판정이 기록되면 보고를 다시 실행하게 한다", async () => {
@@ -400,7 +409,7 @@ await new Promise((done) => setTimeout(done, 800));
     stderr: "pipe",
   });
   while (!existsSync(join(project, "lint-started"))) await Bun.sleep(20);
-  verifierStops(project, "판정: 통과");
+  verifierStops(project, PASS);
   const code = await reporting.exited;
   const error = JSON.parse(await new Response(reporting.stderr).text()).error;
   const retried = b58(project, "report");
@@ -442,8 +451,8 @@ test("검증 단계의 작업이 여러 개면 답에 적힌 작업에 기록한
   reachVerify("add-login");
   reachVerify("fix-typo");
 
-  verifierStops(project, "판정: 통과");
-  verifierStops(project, "**판정:** 통과\n- 작업: `fix-typo`");
+  verifierStops(project, PASS);
+  verifierStops(project, `**판정:** 통과\n- 작업: \`fix-typo\`\n${CHECKED}`);
 
   expect(events("add-login")).toHaveLength(2);
   expect(events("fix-typo").at(-1)?.verdict).toBe("pass");
@@ -498,12 +507,76 @@ test("명령 자리에 있는 b58의 하위 명령과 대상 작업을 찾는다
 });
 
 test("마지막 답에서 판정 줄을 정확히 하나 찾을 때만 판정으로 읽는다", () => {
-  expect(parseVerdict("판정: 통과")).toEqual({ verdict: "pass", work: null });
-  expect(parseVerdict("## 판정: 문제 있음\n작업: add-login")).toEqual({
+  expect(parseVerdict("판정: 통과")).toMatchObject({
+    verdict: "pass",
+    work: null,
+  });
+  expect(parseVerdict("## 판정: 문제 있음\n작업: add-login")).toMatchObject({
     verdict: "issues",
     work: "add-login",
   });
   expect(parseVerdict("판정은 통과다").verdict).toBe("incomplete");
   expect(parseVerdict("판정: 통과할 것 같다").verdict).toBe("incomplete");
   expect(parseVerdict("").verdict).toBe("incomplete");
+});
+
+test("기준의 줄은 장식과 전각 쌍점을 허용하고 판정할 기준만 읽는다", () => {
+  const parsed = parseVerdict(
+    [
+      "**판정:** 통과",
+      "- `AC1.1.1`： **통과**. ./bin/login 실행 뒤 `src/__tests__/a.ts`를 봤다",
+      "- AC1.1.10: 확인 못 함 - 브라우저가 없다",
+      "- AC1.1.3: 실패. 판정할 기준이 아니다",
+      "- AC1.1.1이 통과할 것 같다",
+    ].join("\n"),
+    ["AC1.1.1", "AC1.1.10"],
+  );
+
+  expect(parsed).toEqual({
+    verdict: "pass",
+    work: null,
+    criteria: [
+      {
+        id: "AC1.1.1",
+        result: "pass",
+        note: "./bin/login 실행 뒤 src/__tests__/a.ts를 봤다",
+      },
+      { id: "AC1.1.10", result: "unverified", note: "브라우저가 없다" },
+    ],
+    missing: [],
+    duplicated: [],
+    outOfScope: [],
+  });
+  expect(
+    parseVerdict("판정: 통과\n- AC1.1.1: 통과할 것 같다", ["AC1.1.1"]),
+  ).toMatchObject({ verdict: "incomplete", missing: ["AC1.1.1"] });
+});
+
+test("범위 밖 변경 제목 아래의 목록을 읽는다", () => {
+  const none = parseVerdict("판정: 통과\n\n범위 밖 변경\n- 없음");
+  const listed = parseVerdict(
+    [
+      "판정: 통과",
+      "",
+      "## 범위 밖 변경",
+      "",
+      "- `src/__tests__/a.ts`를 지웠다",
+      "* **package.json**의 버전을 올렸다",
+      "",
+      "다음 글",
+      "- 목록이 아니다",
+    ].join("\n"),
+  );
+
+  expect(none.outOfScope).toEqual([]);
+  expect(listed.outOfScope).toEqual([
+    "src/__tests__/a.ts를 지웠다",
+    "package.json의 버전을 올렸다",
+  ]);
+});
+
+test("b58 brief를 엔진 명령으로 읽는다", () => {
+  expect(engineCalls("b58 brief --work report")).toEqual([
+    { name: "brief", work: "report" },
+  ]);
 });

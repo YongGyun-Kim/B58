@@ -1,0 +1,5 @@
+{
+  "id": "test",
+  "title": "테스트",
+  "detect": [{ "script": "test" }]
+}

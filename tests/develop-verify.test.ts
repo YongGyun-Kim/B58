@@ -1,0 +1,815 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { checkCriteriaTests, planCommand } from "../core/engine/checks.ts";
+import { loadChecks, type CommandCheck } from "../core/engine/definitions.ts";
+import type { Criterion } from "../core/engine/spec.ts";
+import {
+  approveCurrent,
+  b58,
+  checkOf,
+  hook,
+  LOGIN_TESTS,
+  makeEmptyProject,
+  makeProject,
+  REQUIREMENTS,
+  requestApproval,
+  run,
+  RUN_STORIES,
+  startDeveloping,
+  STORIES,
+  verifierStops,
+  writeSpec,
+} from "./helpers.ts";
+
+const WORK = "add-timer";
+
+const TIMER = `# 타이머
+
+크기: 작음
+
+## 목적
+
+사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 보려고 한다.
+
+## 용어
+
+없음
+
+## 요구사항
+
+### 기능 요구사항
+
+- FR1. 사용자가 timer start 명령을 실행하면, 시스템은 "25:00"을 출력한다. [요청]
+  - Given 타이머가 멈춰 있다
+  - When 사용자가 timer start 명령을 실행한다
+  - Then 시스템은 "25:00"을 출력한다
+  - 판정 방법: 실행 확인
+- FR2. 사용자가 timer status 명령을 실행하면, 시스템은 남은 시간을 출력한다. [요청]
+  - Given 타이머가 돌고 있다
+  - When 사용자가 timer status 명령을 실행한다
+  - Then 시스템은 남은 시간을 "분:초" 형식으로 출력한다
+  - 판정 방법: 실행 확인
+- FR3. 남은 시간이 0초가 되면, 시스템은 알림음을 재생한다. [요청, D1]
+  - Given 타이머가 돌고 있다
+  - When 남은 시간이 0초가 된다
+  - Then 사용자가 알림음을 듣는다
+  - 판정 방법: 사용자 확인
+
+### 비기능 요구사항
+
+없음
+
+## 범위 밖
+
+- 휴식 타이머
+
+## 결정
+
+- D1. 알림음은 운영체제의 기본 알림음을 쓴다.
+  - 이유: 소리 파일을 따로 두지 않는다.
+  - 근거: 시작값
+  - 버린 선택지: 직접 만든 소리. 소리 파일을 저장소에 두어야 한다.
+
+## 가정
+
+없음
+
+## 미정
+
+없음
+`;
+
+const TIMER_WITHOUT_RUN = TIMER.replaceAll(
+  "판정 방법: 실행 확인",
+  "판정 방법: 사용자 확인",
+);
+
+const TIMER_VERDICT = `판정: 통과
+작업: ${WORK}
+
+기준
+- **FR1**: 통과. \`timer start\`를 실행하고 "25:00"이 출력된 것을 봤다
+- FR2： 확인 못 함. 타이머를 1초 넘게 돌릴 수단이 없다
+
+문제
+- 없음
+
+범위 밖 변경
+- \`README.md\`의 설치 문장을 고쳤다
+`;
+
+let project = "";
+
+type Event = { type: string; [key: string]: unknown };
+
+function events(work = WORK, root = project): Event[] {
+  const file = join(root, ".b58", "work", work, "events.jsonl");
+  return readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+function types(work = WORK): string[] {
+  return events(work).map((event) => event.type);
+}
+
+function git(...args: string[]) {
+  const result = spawnSync(
+    "git",
+    [
+      "-c",
+      "user.name=b58",
+      "-c",
+      "user.email=b58@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { cwd: project, encoding: "utf8" },
+  );
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+}
+
+function approveTimer(requirements = TIMER) {
+  requestApproval(project, WORK, "타이머", requirements, null);
+  approveCurrent(project, WORK, "prompt-timer");
+  return b58(project, "report", "--work", WORK);
+}
+
+function command(id: string): CommandCheck {
+  const check = loadChecks().get(id);
+  if (check === undefined || "builtin" in check) {
+    throw new Error(`명령 검사가 아니다: ${id}`);
+  }
+  return check;
+}
+
+function automated(...ids: string[]): Criterion[] {
+  return ids.map((id) => ({
+    id,
+    requirements: [id],
+    method: "자동 테스트",
+    given: [],
+    when: [],
+    then: [],
+  }));
+}
+
+function write(path: string, content: string): void {
+  mkdirSync(join(project, path, ".."), { recursive: true });
+  writeFileSync(join(project, path), content);
+}
+
+beforeEach(() => {
+  project = makeEmptyProject();
+});
+
+afterEach(() => {
+  rmSync(project, { recursive: true, force: true });
+});
+
+test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작업 끝까지 간다", () => {
+  const approved = approveTimer();
+  const directive = b58(project, "next").json;
+
+  expect(approved.json.nextStage).toBe("10-develop");
+  expect(checkOf(directive, "lint")).toEqual({
+    id: "lint",
+    title: "lint",
+    command: null,
+    skipped: true,
+    reason: "tools/lint.mjs 파일이 없다. package.json에 scripts.lint가 없다.",
+  });
+  expect(checkOf(directive, "test").reason).toBe(
+    "package.json에 scripts.test가 없다.",
+  );
+
+  const developed = b58(project, "report");
+
+  expect(developed.code).toBe(0);
+  expect(developed.json.nextStage).toBe("11-verify");
+  expect(checkOf(developed.json, "typecheck")).toMatchObject({
+    passed: true,
+    exitCode: null,
+    skipped: true,
+    reason: "package.json에 scripts.typecheck가 없다.",
+  });
+  expect(checkOf(developed.json, "criteria-tests")).toMatchObject({
+    passed: true,
+  });
+  expect(checkOf(developed.json, "criteria-tests").skipped).toBeUndefined();
+  expect(b58(project, "next").json.verification).toEqual({
+    needed: true,
+    recorded: null,
+  });
+
+  verifierStops(project, TIMER_VERDICT);
+  const verified = b58(project, "report");
+
+  expect(verified.code).toBe(0);
+  expect(verified.json.nextStage).toBeNull();
+  expect(verified.json.summary).toEqual({
+    purpose:
+      "사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 보려고 한다.",
+    tested: [],
+    verified: [
+      {
+        id: "FR1",
+        note: 'timer start를 실행하고 "25:00"이 출력된 것을 봤다',
+      },
+    ],
+    unverified: [{ id: "FR2", note: "타이머를 1초 넘게 돌릴 수단이 없다" }],
+    userChecks: [{ id: "FR3", then: ["사용자가 알림음을 듣는다"] }],
+    skippedChecks: [
+      {
+        id: "lint",
+        reason:
+          "tools/lint.mjs 파일이 없다. package.json에 scripts.lint가 없다.",
+      },
+      { id: "typecheck", reason: "package.json에 scripts.typecheck가 없다." },
+      { id: "test", reason: "package.json에 scripts.test가 없다." },
+    ],
+    outOfScope: ["README.md의 설치 문장을 고쳤다"],
+    weakDecisions: [
+      { id: "D1", text: "알림음은 운영체제의 기본 알림음을 쓴다." },
+    ],
+    changedFiles: null,
+    changedBeforeStart: null,
+  });
+  const done = b58(project, "next", "--work", WORK).json;
+  expect(done.done).toBe(true);
+  expect(done.summary).toEqual(verified.json.summary);
+});
+
+test("실행 확인 기준이 없으면 검증 단계는 검증 에이전트 없이 통과한다", () => {
+  approveTimer(TIMER_WITHOUT_RUN);
+  b58(project, "report");
+
+  const directive = b58(project, "next").json;
+  const { code, json } = b58(project, "report");
+
+  expect(directive.verification.needed).toBe(false);
+  expect(code).toBe(0);
+  expect(json.nextStage).toBeNull();
+  expect(checkOf(json, "verification")).toMatchObject({
+    passed: true,
+    skipped: true,
+    reason:
+      "판정 방법이 실행 확인인 기준이 없다. 검증 에이전트의 판정 없이 통과했다.",
+  });
+  expect(json.summary.verified).toEqual([]);
+  expect(json.summary.skippedChecks.map((c: { id: string }) => c.id)).toEqual([
+    "lint",
+    "typecheck",
+    "test",
+    "verification",
+  ]);
+  expect(types()).not.toContain("verification-recorded");
+});
+
+test("실행 확인 기준이 없어도 검증 에이전트가 찾은 문제는 통과시키지 않는다", () => {
+  approveTimer(TIMER_WITHOUT_RUN);
+  b58(project, "report");
+
+  verifierStops(project, "판정: 문제 있음\n\n문제\n- 타이머가 시작하지 않는다");
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(1);
+  expect(checkOf(json, "verification").output?.verdict).toBe("issues");
+});
+
+test("package.json에 scripts.test가 있으면 잠금 파일의 패키지 관리자로 실행한다", () => {
+  write("bun.lock", "");
+  write("tests/login.test.ts", LOGIN_TESTS);
+  write("package.json", JSON.stringify({ scripts: { test: "exit 3" } }));
+  startDeveloping(project);
+
+  const directive = b58(project, "next").json;
+  const failed = b58(project, "report");
+  write(
+    "package.json",
+    JSON.stringify({ scripts: { test: "echo ran > test-ran.txt" } }),
+  );
+  const passed = b58(project, "report");
+
+  expect(checkOf(directive, "test")).toEqual({
+    id: "test",
+    title: "테스트",
+    command: ["bun", "run", "test"],
+  });
+  expect(failed.code).toBe(1);
+  expect(checkOf(failed.json, "test")).toMatchObject({
+    passed: false,
+    exitCode: 3,
+  });
+  expect(passed.code).toBe(0);
+  expect(readFileSync(join(project, "test-ran.txt"), "utf8").trim()).toBe(
+    "ran",
+  );
+  expect(checkOf(passed.json, "test").skipped).toBeUndefined();
+
+  const finished = b58(project, "report");
+
+  expect(finished.json.nextStage).toBeNull();
+  expect(finished.json.summary.tested).toEqual(["AC1.1.1", "AC1.1.2"]);
+  expect(finished.json.summary.userChecks).toEqual([]);
+});
+
+test("자동 테스트 기준이 있는데 테스트 명령이 없으면 테스트 검사가 실패한다", () => {
+  write("tests/login.test.ts", LOGIN_TESTS);
+  startDeveloping(project);
+
+  const directive = b58(project, "next").json;
+  const { code, json } = b58(project, "report");
+  const message =
+    "자동 테스트로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.";
+
+  expect(checkOf(directive, "test")).toEqual({
+    id: "test",
+    title: "테스트",
+    command: null,
+    skipped: false,
+    reason: message,
+  });
+  expect(code).toBe(1);
+  expect(checkOf(json, "test")).toMatchObject({
+    passed: false,
+    output: { reason: message },
+  });
+  expect(checkOf(json, "lint").passed).toBe(true);
+});
+
+test("검사 명령은 설정 파일, 정의의 detect 순서로 정한다", () => {
+  const lint = command("lint");
+  const plan = () => planCommand(project, lint, false);
+
+  write("package.json", JSON.stringify({ scripts: { lint: "eslint ." } }));
+  expect(plan().command).toEqual(["npm", "run", "lint"]);
+  write("tools/lint.mjs", "");
+  expect(plan().command).toEqual(["node", "tools/lint.mjs", "--json"]);
+  expect(
+    planCommand(project, { ...lint, command: ["make", "lint"] }, false),
+  ).toEqual({ id: "lint", title: "lint", command: ["make", "lint"] });
+});
+
+test("패키지 관리자는 잠금 파일로 정한다", () => {
+  const typecheck = command("typecheck");
+  write("package.json", JSON.stringify({ scripts: { typecheck: "tsc" } }));
+  const managers: [string, string][] = [
+    ["bun.lock", "bun"],
+    ["bun.lockb", "bun"],
+    ["pnpm-lock.yaml", "pnpm"],
+    ["yarn.lock", "yarn"],
+  ];
+
+  expect(planCommand(project, typecheck, false).command).toEqual([
+    "npm",
+    "run",
+    "typecheck",
+  ]);
+  for (const [lock, manager] of managers) {
+    write(lock, "");
+    expect(planCommand(project, typecheck, false).command).toEqual([
+      manager,
+      "run",
+      "typecheck",
+    ]);
+    rmSync(join(project, lock));
+  }
+  write("package.json", JSON.stringify({ scripts: { typecheck: "" } }));
+  expect(planCommand(project, typecheck, false)).toMatchObject({
+    command: null,
+    skipped: true,
+  });
+});
+
+test("자동 테스트 기준마다 그 ID를 쓴 테스트 파일이 있어야 한다", () => {
+  const project2 = makeProject();
+  try {
+    writeFileSync(
+      join(project2, "tests", "login.test.ts"),
+      'test("AC1.1.1 맞는 비밀번호", () => {});\n',
+    );
+    startDeveloping(project2);
+
+    const { code, json } = b58(project2, "report");
+
+    expect(code).toBe(1);
+    const linked = checkOf(json, "criteria-tests");
+    expect(linked.passed).toBe(false);
+    expect(linked.output?.problems).toEqual([
+      "AC1.1.2를 이름에 쓴 테스트가 없다.",
+    ]);
+    const evidence = JSON.parse(
+      readFileSync(join(project2, String(linked.evidence)), "utf8"),
+    );
+    expect(evidence.found).toEqual({
+      "AC1.1.1": ["tests/login.test.ts"],
+      "AC1.1.2": [],
+    });
+  } finally {
+    rmSync(project2, { recursive: true, force: true });
+  }
+});
+
+test("기준의 ID는 경계를 지켜서 찾는다", () => {
+  write("tests/a.test.ts", "AC1.1.10 FR10 NFR1 AC1.1.1.2 xFR2");
+  write("src/b.spec.ts", "test_FR3_works");
+  write("src/c.test.tsx", "FR4: 통과");
+
+  const run = checkCriteriaTests(
+    project,
+    "criteria-tests",
+    automated("AC1.1.1", "FR1", "FR2", "FR3", "FR4"),
+  );
+
+  expect(run.missing).toEqual(["AC1.1.1", "FR1", "FR2"]);
+  expect(run.problems).toEqual([
+    "AC1.1.1을 이름에 쓴 테스트가 없다.",
+    "FR1을 이름에 쓴 테스트가 없다.",
+    "FR2를 이름에 쓴 테스트가 없다.",
+  ]);
+});
+
+test("테스트 파일은 테스트 폴더나 이름으로 정하고 정해진 폴더는 빼고 찾는다", () => {
+  const files: [string, boolean][] = [
+    ["src/__tests__/one.ts", true],
+    ["e2e/flow.ts", true],
+    ["packages/app/test/unit.js", true],
+    ["src/login.spec.ts", true],
+    ["src/login.ts", false],
+    ["docs/tests/a.test.ts", false],
+    ["node_modules/x/tests/a.test.ts", false],
+    ["packages/app/node_modules/y.test.ts", false],
+    ["dist/a.test.js", false],
+    ["build/a.test.js", false],
+    [".next/a.test.js", false],
+    ["coverage/a.test.js", false],
+    [".claude/a.test.md", false],
+    [".b58/a.test.json", false],
+  ];
+  files.forEach(([path], index) => write(path, `FR${index + 1}`));
+
+  const run = checkCriteriaTests(
+    project,
+    "criteria-tests",
+    automated(...files.map((_, index) => `FR${index + 1}`)),
+  );
+
+  const found = files.filter(([, counted]) => counted).map(([path]) => path);
+  expect(Object.values(run.found).flat().sort()).toEqual(found.sort());
+  expect(run.testFiles).toBe(found.length);
+});
+
+test("자동 테스트 기준이 없으면 기준과 테스트의 연결 검사는 통과한다", () => {
+  const run = checkCriteriaTests(project, "criteria-tests", []);
+
+  expect(run.passed).toBe(true);
+  expect(run.reason).toContain("기준이 없다");
+});
+
+test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 다시 받는다", () => {
+  const developer = makeProject();
+  const stops = () =>
+    hook(developer, "stop", {
+      session_id: "session-spec",
+      stop_hook_active: false,
+      background_tasks: [],
+    });
+  try {
+    startDeveloping(developer);
+    const changed = REQUIREMENTS.replace(
+      "- 소셜 로그인",
+      "- 소셜 로그인\n- 가입",
+    );
+    writeSpec(developer, "add-login", changed);
+    writeFileSync(join(developer, "lint-fails"), "");
+
+    const reported = b58(developer, "report");
+
+    expect(reported.code).toBe(0);
+    expect(reported.json.passed).toBe(false);
+    expect(reported.json.waitingFor).toBe("approval");
+    expect(reported.json.review.documents).toHaveLength(2);
+    expect(reported.json.checks.map((c: { id: string }) => c.id)).toEqual([
+      "spec-format",
+      "approval",
+    ]);
+    const approval = checkOf(reported.json, "approval");
+    expect(approval.output?.status).toBe("changed");
+    expect(approval.output?.reason).toContain(
+      "검사 lint, typecheck, test, criteria-tests를 실행하지 않았다",
+    );
+    expect(reported.json.next).toContain("바뀐 요구사항과 결정만");
+    const requested = events("add-login", developer).at(-1);
+    expect(requested).toMatchObject({
+      type: "approval-requested",
+      stage: "10-develop",
+    });
+    expect(b58(developer, "next").json.approval.status).toBe("waiting");
+    expect(stops().stdout).toBe("");
+
+    approveCurrent(developer, "add-login", "prompt-change");
+    const afterApproval = b58(developer, "report");
+
+    expect(afterApproval.code).toBe(1);
+    expect(checkOf(afterApproval.json, "approval").passed).toBe(true);
+    expect(checkOf(afterApproval.json, "lint").passed).toBe(false);
+    expect(JSON.parse(stops().stdout).decision).toBe("block");
+
+    rmSync(join(developer, "lint-fails"));
+    expect(b58(developer, "report").json.nextStage).toBe("11-verify");
+  } finally {
+    rmSync(developer, { recursive: true, force: true });
+  }
+});
+
+test("바뀐 문서가 형식 검사를 통과하지 못하면 승인을 요청하지 않는다", () => {
+  const developer = makeProject();
+  try {
+    startDeveloping(developer);
+    writeSpec(
+      developer,
+      "add-login",
+      REQUIREMENTS.replace("## 미정", "## 메모"),
+    );
+
+    const { code, json } = b58(developer, "report");
+
+    expect(code).toBe(1);
+    expect(json.waitingFor).toBeNull();
+    expect(checkOf(json, "spec-format").passed).toBe(false);
+    expect(checkOf(json, "approval").output?.reason).toContain(
+      "승인 요청을 기록하지 않았다",
+    );
+  } finally {
+    rmSync(developer, { recursive: true, force: true });
+  }
+});
+
+test("검증 단계에서 문서가 바뀌면 판정을 버리고 승인 뒤에 판정을 새로 받는다", () => {
+  const verifier = makeProject();
+  try {
+    startDeveloping(verifier, "add-login", "로그인", REQUIREMENTS, RUN_STORIES);
+    b58(verifier, "report");
+    verifierStops(verifier, "판정: 통과\n- AC1.1.2: 통과. 확인했다");
+    const changed = REQUIREMENTS.replace(
+      "- 소셜 로그인",
+      "- 소셜 로그인\n- 가입",
+    );
+    writeSpec(verifier, "add-login", changed, RUN_STORIES);
+
+    const waiting = b58(verifier, "report");
+    b58(verifier, "report");
+    approveCurrent(verifier, "add-login", "prompt-change");
+    const afterApproval = b58(verifier, "report");
+
+    expect(waiting.json.waitingFor).toBe("approval");
+    const verification = checkOf(afterApproval.json, "verification");
+    expect(verification.output?.verdict).toBeNull();
+    expect(verification.output?.next).toContain("한 번만 넘기고");
+  } finally {
+    rmSync(verifier, { recursive: true, force: true });
+  }
+});
+
+test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 준다", () => {
+  write("app.txt", "처음\n");
+  write("keep.txt", "그대로\n");
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "처음");
+  const head = git("rev-parse", "HEAD");
+  b58(project, "start", WORK, "--title", "타이머");
+  writeSpec(project, WORK, TIMER, null);
+  write("app.txt", "고쳤다\n");
+  write("added.ts", "새 파일\n");
+  write("커밋한 파일.txt", "커밋\n");
+  git("add", "커밋한 파일.txt");
+  git("commit", "-q", "-m", "둘째");
+  const before = types().length;
+
+  const { code, json } = b58(project, "brief", "--work", WORK);
+
+  expect(code).toBe(0);
+  expect(events()[0]).toMatchObject({
+    type: "work-started",
+    base: head,
+    dirty: [],
+  });
+  expect(json).toEqual({
+    work: { id: WORK, title: "타이머" },
+    purpose:
+      "사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 보려고 한다.",
+    size: "작음",
+    criteria: [
+      {
+        id: "FR1",
+        requirements: ["FR1"],
+        given: ["타이머가 멈춰 있다"],
+        when: ["사용자가 timer start 명령을 실행한다"],
+        then: ['시스템은 "25:00"을 출력한다'],
+      },
+      {
+        id: "FR2",
+        requirements: ["FR2"],
+        given: ["타이머가 돌고 있다"],
+        when: ["사용자가 timer status 명령을 실행한다"],
+        then: ['시스템은 남은 시간을 "분:초" 형식으로 출력한다'],
+      },
+    ],
+    tests: [],
+    userChecks: ["FR3"],
+    changedFiles: [
+      "added.ts",
+      "app.txt",
+      "docs/work/add-timer/requirements.md",
+      "커밋한 파일.txt",
+    ],
+    changedBeforeStart: [],
+    documents: ["docs/work/add-timer/requirements.md"],
+  });
+  expect(types()).toHaveLength(before);
+});
+
+test("시작 전부터 바뀌어 있던 파일은 changedFiles에서 빼고 changedBeforeStart에 준다", () => {
+  write("app.txt", "처음\n");
+  write("keep.txt", "처음\n");
+  write("reverted.txt", "처음\n");
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "처음");
+  write("keep.txt", "시작 전에 고쳤다\n");
+  write("reverted.txt", "시작 전에 고쳤다\n");
+  write(".claude/settings.json", "{}\n");
+  b58(project, "start", WORK, "--title", "타이머");
+  writeSpec(project, WORK, TIMER, null);
+  write("app.txt", "작업에서 고쳤다\n");
+  write("keep.txt", "작업에서 더 고쳤다\n");
+  git("checkout", "--", "reverted.txt");
+
+  const { json } = b58(project, "brief");
+
+  expect(events()[0]?.dirty).toEqual([
+    ".claude/settings.json",
+    "keep.txt",
+    "reverted.txt",
+  ]);
+  expect(json.changedFiles).toEqual([
+    "app.txt",
+    "docs/work/add-timer/requirements.md",
+  ]);
+  expect(json.changedBeforeStart).toEqual([
+    ".claude/settings.json",
+    "keep.txt",
+  ]);
+});
+
+test("git 저장소가 아니면 base와 changedFiles는 null이다", () => {
+  b58(project, "start", WORK, "--title", "타이머");
+  writeSpec(project, WORK, TIMER, null);
+
+  const { json } = b58(project, "brief");
+
+  expect(events()[0]?.base).toBeNull();
+  expect(events()[0]?.dirty).toBeNull();
+  expect(json.changedFiles).toBeNull();
+  expect(json.changedBeforeStart).toBeNull();
+});
+
+test("이전 버전의 엔진이 쓴 기록도 읽는다", () => {
+  b58(project, "start", WORK, "--title", "타이머");
+  writeSpec(project, WORK, TIMER, null);
+  const file = join(project, ".b58", "work", WORK, "events.jsonl");
+  const first: Record<string, unknown> = { ...events()[0] };
+  delete first.base;
+  delete first.dirty;
+  writeFileSync(file, `${JSON.stringify(first)}\n`);
+  appendFileSync(
+    file,
+    `${JSON.stringify({ seq: 2, at: "2026-12-01T00:00:00.000Z", type: "verification-recorded", stage: "05-requirements", verdict: "pass", agent: null, evidence: "x.json" })}\n`,
+  );
+
+  const briefed = b58(project, "brief");
+  const [state] = b58(project, "status").json.works;
+
+  expect(briefed.code).toBe(0);
+  expect(briefed.json.changedFiles).toBeNull();
+  expect(state.base).toBeNull();
+  expect(state.dirty).toEqual([]);
+  expect(state.verification).toMatchObject({
+    verdict: "pass",
+    criteria: [],
+    outOfScope: [],
+  });
+});
+
+test("요구사항 문서가 형식 검사를 통과하지 않으면 brief는 오류를 낸다", () => {
+  b58(project, "start", WORK, "--title", "타이머");
+
+  const { code, json } = b58(project, "brief");
+
+  expect(code).toBe(2);
+  expect(json.error.code).toBe("spec-unavailable");
+});
+
+test("brief는 사용법 글에 있다", () => {
+  const help = run(project, ["--help"]).stdout;
+
+  expect(help).toContain("brief");
+  expect(help).toContain("next, report, approve, brief, status의 대상 작업");
+});
+
+test("검증 에이전트의 기준별 판정과 범위 밖 변경을 기록한다", () => {
+  approveTimer();
+  b58(project, "report");
+
+  verifierStops(project, TIMER_VERDICT);
+
+  expect(events().at(-1)).toMatchObject({
+    type: "verification-recorded",
+    verdict: "pass",
+    criteria: [
+      {
+        id: "FR1",
+        result: "pass",
+        note: 'timer start를 실행하고 "25:00"이 출력된 것을 봤다',
+      },
+      {
+        id: "FR2",
+        result: "unverified",
+        note: "타이머를 1초 넘게 돌릴 수단이 없다",
+      },
+    ],
+    missing: [],
+    duplicated: [],
+    outOfScope: ["README.md의 설치 문장을 고쳤다"],
+  });
+});
+
+test("실행 확인 기준의 줄이 빠지거나 겹치면 판정이 아니다", () => {
+  approveTimer();
+  b58(project, "report");
+
+  verifierStops(
+    project,
+    "판정: 통과\n- FR1: 통과. 봤다\n- FR1: 실패. 다시 봤다",
+  );
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(1);
+  expect(events().at(-2)).toMatchObject({
+    verdict: "incomplete",
+    missing: ["FR2"],
+    duplicated: ["FR1"],
+  });
+  const output = checkOf(json, "verification").output;
+  expect(output?.verdict).toBe("incomplete");
+  expect(output?.reason).toContain("줄이 없는 기준: FR2.");
+  expect(output?.reason).toContain("줄이 두 개 이상인 기준: FR1.");
+});
+
+test("판정 줄이 통과여도 실패한 기준이 있으면 문제 있음으로 기록한다", () => {
+  approveTimer();
+  b58(project, "report");
+
+  verifierStops(
+    project,
+    "판정: 통과\n- FR1: 실패. 25:00 대신 오류가 나왔다\n- FR2: 통과. 봤다",
+  );
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(1);
+  const output = checkOf(json, "verification").output;
+  expect(output?.verdict).toBe("issues");
+  expect(output?.reason).toContain("실패한 기준: FR1.");
+});
+
+test("넘겨받은 에이전트도 b58 brief는 실행할 수 있다", () => {
+  const developer = makeProject();
+  try {
+    startDeveloping(developer, "add-login", "로그인", REQUIREMENTS, STORIES);
+
+    const allowed = hook(developer, "pre-tool-use", {
+      session_id: "session-1",
+      agent_id: "agent-verifier",
+      agent_type: "b58-verifier",
+      tool_name: "Bash",
+      tool_input: { command: "b58 brief --work add-login" },
+    });
+
+    expect(allowed).toEqual({ code: 0, stdout: "", stderr: "" });
+  } finally {
+    rmSync(developer, { recursive: true, force: true });
+  }
+});

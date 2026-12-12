@@ -17,9 +17,18 @@ const LOCK_WAIT_MS = 5000;
 const LOCK_STALE_MS = 60_000;
 const LOCK_RETRY_MS = 50;
 const VERDICTS = ["pass", "issues", "incomplete"] as const;
+const CRITERION_RESULTS = ["pass", "fail", "unverified"] as const;
 const PROMPT_ORIGINS = ["typed", "unmarked"] as const;
 
 export type Verdict = (typeof VERDICTS)[number];
+
+export type CriterionResult = (typeof CRITERION_RESULTS)[number];
+
+export type CriterionVerdict = {
+  id: string;
+  result: CriterionResult;
+  note: string;
+};
 
 export type PromptOrigin = (typeof PROMPT_ORIGINS)[number];
 
@@ -30,6 +39,8 @@ export type CheckRecord = {
   passed: boolean;
   exitCode: number | null;
   evidence: string;
+  skipped?: true;
+  reason?: string;
 };
 
 export type WorkStarted = {
@@ -40,6 +51,8 @@ export type WorkStarted = {
   title: string;
   stages: string[];
   engine: string;
+  base: string | null;
+  dirty: string[] | null;
 };
 
 export type StageReported = {
@@ -59,6 +72,10 @@ export type VerificationRecorded = {
   verdict: Verdict;
   agent: string | null;
   evidence: string;
+  criteria: CriterionVerdict[];
+  missing: string[];
+  duplicated: string[];
+  outOfScope: string[];
 };
 
 export type ApprovalRequested = {
@@ -89,9 +106,13 @@ export type WorkEvent =
 
 export type StageStatus = "pending" | "active" | "completed";
 
+export type Verification = Omit<VerificationRecorded, "seq" | "type" | "agent">;
+
 export type WorkState = {
   id: string;
   title: string;
+  base: string | null;
+  dirty: string[] | null;
   startedAt: string;
   completedAt: string | null;
   current: string | null;
@@ -101,13 +122,9 @@ export type WorkState = {
     stage: string;
     passed: boolean;
     checks: CheckRecord[];
+    verification: Verification | null;
   } | null;
-  verification: {
-    at: string;
-    stage: string;
-    verdict: Verdict;
-    evidence: string;
-  } | null;
+  verification: Verification | null;
   reportsWithoutVerdict: number;
   approvalRequest: {
     seq: number;
@@ -175,12 +192,36 @@ function isCheckRecord(value: unknown): value is CheckRecord {
     typeof value.id === "string" &&
     typeof value.passed === "boolean" &&
     (typeof value.exitCode === "number" || value.exitCode === null) &&
-    typeof value.evidence === "string"
+    typeof value.evidence === "string" &&
+    (value.skipped === undefined || value.skipped === true) &&
+    (value.reason === undefined || typeof value.reason === "string")
   );
 }
 
 function isVerdict(value: unknown): value is Verdict {
   return VERDICTS.some((verdict) => verdict === value);
+}
+
+function isCriterionVerdict(value: unknown): value is CriterionVerdict {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    CRITERION_RESULTS.some((result) => result === value.result) &&
+    typeof value.note === "string"
+  );
+}
+
+// 이전 버전의 엔진이 쓴 사건에는 없는 칸이다. 없으면 빈 목록으로 읽는다.
+function optionalList<T>(
+  value: unknown,
+  guard: (item: unknown) => item is T,
+): T[] | null {
+  if (value === undefined) return [];
+  return Array.isArray(value) && value.every(guard) ? value : null;
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
 }
 
 function isPromptOrigin(value: unknown): value is PromptOrigin {
@@ -214,14 +255,20 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
   }
   if (data.type === "work-started") {
     const { work, title, stages, engine } = data;
+    // 이전 버전의 엔진이 쓴 사건에는 base와 dirty가 없다. base는 null로, dirty는 빈 목록으로 읽는다.
+    const base = data.base ?? null;
+    const dirty = data.dirty === undefined ? [] : data.dirty;
     if (
       typeof work === "string" &&
       typeof title === "string" &&
       isStringArray(stages) &&
       stages.length > 0 &&
-      typeof engine === "string"
+      typeof engine === "string" &&
+      (typeof base === "string" || base === null) &&
+      (isStringArray(dirty) || dirty === null)
     ) {
-      return { seq, at, type: "work-started", work, title, stages, engine };
+      const type = "work-started";
+      return { seq, at, type, work, title, stages, engine, base, dirty };
     }
   }
   if (data.type === "stage-reported") {
@@ -237,14 +284,33 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
   }
   if (data.type === "verification-recorded") {
     const { stage, verdict, agent, evidence } = data;
+    const criteria = optionalList(data.criteria, isCriterionVerdict);
+    const missing = optionalList(data.missing, isString);
+    const duplicated = optionalList(data.duplicated, isString);
+    const outOfScope = optionalList(data.outOfScope, isString);
     if (
       typeof stage === "string" &&
       isVerdict(verdict) &&
       (typeof agent === "string" || agent === null) &&
-      typeof evidence === "string"
+      typeof evidence === "string" &&
+      criteria !== null &&
+      missing !== null &&
+      duplicated !== null &&
+      outOfScope !== null
     ) {
-      const type = "verification-recorded";
-      return { seq, at, type, stage, verdict, agent, evidence };
+      return {
+        seq,
+        at,
+        type: "verification-recorded",
+        stage,
+        verdict,
+        agent,
+        evidence,
+        criteria,
+        missing,
+        duplicated,
+        outOfScope,
+      };
     }
   }
   if (data.type === "approval-requested") {
@@ -277,6 +343,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
   const state: WorkState = {
     id: first.work,
     title: first.title,
+    base: first.base,
+    dirty: first.dirty,
     startedAt: first.at,
     completedAt: null,
     current: first.stages[0] ?? null,
@@ -296,8 +364,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       throw corrupt(file, `${event.seq}번째 사건이 현재 단계와 맞지 않는다.`);
     }
     if (event.type === "verification-recorded") {
-      const { at, stage, verdict, evidence } = event;
-      state.verification = { at, stage, verdict, evidence };
+      const { seq, type, agent, ...verification } = event;
+      state.verification = verification;
       continue;
     }
     if (event.type === "approval-requested") {
@@ -308,11 +376,14 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     if (event.type === "stage-approved") {
       const { at, stage, documents, origin } = event;
       state.approval = { at, stage, documents, origin };
+      // 승인받은 문서가 바뀌었으니 판정도 새로 받는다. 판정 없이 실패한 보고의 수를 다시 센다.
+      state.reportsWithoutVerdict = 0;
       continue;
     }
     const { at, stage, passed, checks } = event;
-    const verdict = state.verification?.verdict ?? "incomplete";
-    state.lastReport = { at, stage, passed, checks };
+    const verification = state.verification;
+    const verdict = verification?.verdict ?? "incomplete";
+    state.lastReport = { at, stage, passed, checks, verification };
     state.verification = null;
     if (!passed) {
       state.reportsWithoutVerdict =
@@ -320,8 +391,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       continue;
     }
     state.reportsWithoutVerdict = 0;
+    // 승인은 다음 단계로 이어진다. 개발 단계와 검증 단계도 승인받은 문서인지 확인한다.
     state.approvalRequest = null;
-    state.approval = null;
     const index = state.stages.findIndex((item) => item.id === stage);
     const done = state.stages[index];
     if (done === undefined)

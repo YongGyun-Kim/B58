@@ -393,11 +393,13 @@ test("승인을 받는 단계에서는 세션의 종료를 막지 않는다", ()
   expect(JSON.parse(developing.stdout).decision).toBe("block");
 });
 
-test("승인을 받지 않는 단계에서는 승인 명령을 쓸 수 없다", () => {
+test("승인받은 문서 그대로면 개발 단계의 승인 명령은 기록 없이 끝난다", () => {
   startDeveloping(project);
+  const before = types().length;
 
   const { code, json } = b58(project, "approve");
 
-  expect(code).toBe(2);
-  expect(json.error.code).toBe("approval-not-needed");
+  expect(code).toBe(0);
+  expect(json.approved).toBe(true);
+  expect(types()).toHaveLength(before);
 });
