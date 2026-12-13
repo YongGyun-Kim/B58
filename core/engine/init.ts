@@ -7,7 +7,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { HARNESS_DIR } from "./definitions.ts";
+import {
+  addPlaywrightCommand,
+  APP_CLI_DIR,
+  APP_SCRIPT,
+  appScript,
+  dependsOn,
+  describeAppCli,
+  isWebProject,
+  PACKAGE_FILE,
+  readPackage,
+} from "./app-cli.ts";
+import { AGENT_APP_DIR, HARNESS_DIR } from "./definitions.ts";
 import { EngineError, isRecord } from "./errors.ts";
 import { ensureLocalDir } from "./local.ts";
 import { rootForNewRecord } from "./record.ts";
@@ -17,8 +28,19 @@ const CLAUDE_TARGET = ".claude";
 const COPIED_FOLDERS = ["skills", "agents"];
 const SETTINGS_FILE = join(CLAUDE_TARGET, "settings.json");
 const OWN_HOOK = /^b58 hook /i;
+const START = "새 Claude Code 세션에서 /b58 <할 일>을 입력한다.";
+// 검증 CLI는 브라우저 프로필, 스크린숏, 세션 기록을 이 폴더에 둔다.
+const APP_STATE = ".agent-app/";
+const IGNORES_APP_STATE = /^\/?\.agent-app\/?$/;
+const GITIGNORE = ".gitignore";
+// 검증 CLI의 기본 주소는 Vite의 개발 서버(5173)다. Next.js의 개발 서버는 3000번 포트를 쓴다.
+const APP_CONFIG = "agent-app.config.json";
+const NEXT_APP_URL = "http://localhost:3000";
+const FIRST_INDENT = /^[ \t]+(?=")/m;
 
 type FileStatus = "created" | "updated" | "unchanged";
+
+type WrittenFile = { path: string; status: FileStatus };
 
 type HookGroups = Record<string, unknown[]>;
 
@@ -113,32 +135,105 @@ function mergeSettings(root: string): FileStatus {
   return writeIfChanged(file, `${content}\n`);
 }
 
-export function init(base: string) {
-  const root = rootForNewRecord(base);
-  const sources = COPIED_FOLDERS.flatMap((folder) =>
-    listFiles(join(CLAUDE_SOURCE, folder)),
+function missingSources(dir: string, problem: string): EngineError {
+  return new EngineError(
+    "definition-invalid",
+    `${dir}: ${problem}`,
+    "엔진을 다시 설치한다.",
   );
-  if (sources.length === 0) {
-    throw new EngineError(
-      "definition-invalid",
-      `${CLAUDE_SOURCE}: 연결부 파일이 없다.`,
-      "엔진을 다시 설치한다.",
-    );
-  }
-  const settings = mergeSettings(root);
-  const files = sources.map((source) => {
-    const path = join(CLAUDE_TARGET, relative(CLAUDE_SOURCE, source));
+}
+
+function copyFiles(
+  root: string,
+  sourceDir: string,
+  sources: string[],
+  targetDir: string,
+): WrittenFile[] {
+  return sources.map((source) => {
+    const path = join(targetDir, relative(sourceDir, source));
     const status = writeIfChanged(
       join(root, path),
       readFileSync(source, "utf8"),
     );
     return { path, status };
   });
+}
+
+// scripts.app이 이미 있으면 값이 달라도 바꾸지 않는다. 들여쓰기와 끝의 줄바꿈은 원래 파일을 따른다.
+function addAppScript(
+  root: string,
+  data: Record<string, unknown>,
+  text: string,
+): FileStatus {
+  if (appScript(data) !== undefined) return "unchanged";
+  const scripts = isRecord(data.scripts) ? data.scripts : {};
+  const updated = { ...data, scripts: { ...scripts, app: APP_SCRIPT } };
+  const indent = FIRST_INDENT.exec(text)?.[0] ?? "";
+  const ending = text.endsWith("\n") ? "\n" : "";
+  return writeIfChanged(
+    join(root, PACKAGE_FILE),
+    `${JSON.stringify(updated, null, indent)}${ending}`,
+  );
+}
+
+function ignoreAppState(root: string): FileStatus {
+  const file = join(root, GITIGNORE);
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  if (lines.some((line) => IGNORES_APP_STATE.test(line))) return "unchanged";
+  const separator = text === "" || text.endsWith("\n") ? "" : "\n";
+  return writeIfChanged(file, `${text}${separator}${APP_STATE}\n`);
+}
+
+// 사용자가 고쳤을 수 있으므로 파일이 있으면 그대로 둔다.
+function writeNextAppConfig(root: string): FileStatus {
+  const file = join(root, APP_CONFIG);
+  if (existsSync(file)) return "unchanged";
+  const config = JSON.stringify({ appUrl: NEXT_APP_URL }, null, 2);
+  return writeIfChanged(file, `${config}\n`);
+}
+
+function installAppCli(root: string, sources: string[]): WrittenFile[] {
+  const found = readPackage(root);
+  if (found.problem !== null || !isWebProject(found.data)) return [];
+  const files = copyFiles(root, AGENT_APP_DIR, sources, APP_CLI_DIR);
+  files.push({
+    path: PACKAGE_FILE,
+    status: addAppScript(root, found.data, found.text),
+  });
+  files.push({ path: GITIGNORE, status: ignoreAppState(root) });
+  if (dependsOn(found.data, "next")) {
+    files.push({ path: APP_CONFIG, status: writeNextAppConfig(root) });
+  }
+  return files;
+}
+
+export function init(base: string) {
+  const root = rootForNewRecord(base);
+  const sources = COPIED_FOLDERS.flatMap((folder) =>
+    listFiles(join(CLAUDE_SOURCE, folder)),
+  );
+  if (sources.length === 0) {
+    throw missingSources(CLAUDE_SOURCE, "연결부 파일이 없다.");
+  }
+  const appSources = listFiles(AGENT_APP_DIR);
+  if (appSources.length === 0) {
+    throw missingSources(AGENT_APP_DIR, "검증 CLI 파일이 없다.");
+  }
+  const settings = mergeSettings(root);
+  const files = copyFiles(root, CLAUDE_SOURCE, sources, CLAUDE_TARGET);
+  const appFiles = installAppCli(root, appSources);
   ensureLocalDir(root);
+  const appCli = describeAppCli(root);
+  const install =
+    appCli.web && !appCli.playwright
+      ? `검증 CLI가 쓰는 playwright가 없다. ${addPlaywrightCommand(root)}를 실행한다. 그 뒤에 `
+      : "";
   return {
     root,
     harness: "claude",
-    files: [...files, { path: SETTINGS_FILE, status: settings }],
-    next: "새 Claude Code 세션에서 /b58 <할 일>을 입력한다.",
+    files: [...files, { path: SETTINGS_FILE, status: settings }, ...appFiles],
+    appCli,
+    next: `${install}${START}`,
   };
 }

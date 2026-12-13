@@ -217,7 +217,7 @@ function readScripts(root: string): Record<string, unknown> {
   }
 }
 
-function packageManager(root: string): string {
+export function packageManager(root: string): string {
   const lock = LOCK_FILES.find(({ file }) => existsSync(join(root, file)));
   return lock?.manager ?? "npm";
 }

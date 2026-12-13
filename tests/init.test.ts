@@ -10,14 +10,26 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { APP_SCRIPT } from "../core/engine/app-cli.ts";
 import { VERIFIER_AGENT } from "../core/engine/checks.ts";
 import { HOOK_NAMES } from "../core/engine/hooks.ts";
 import { b58 } from "./helpers.ts";
 
 const SOURCE = join(import.meta.dir, "..", "harness", "claude");
+const APP_SOURCE = join(
+  import.meta.dir,
+  "..",
+  "core",
+  "guardrails",
+  "tools",
+  "agent-app",
+);
+const APP_FILES = ["cli.mjs", "command-list.mjs"];
 const SKILL = join("skills", "b58", "SKILL.md");
 const AGENT = join("agents", `${VERIFIER_AGENT}.md`);
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
+const START = "새 Claude Code 세션에서 /b58 <할 일>을 입력한다.";
+const NOT_WEB = "웹 프로젝트가 아니어서 검증 CLI를 쓰지 않는다.";
 
 type Handler = { type: string; command: string; timeout?: number };
 type Group = { matcher?: string; hooks: Handler[] };
@@ -46,6 +58,24 @@ function commands(hooks: Hooks): string[] {
   return Object.values(hooks).flatMap((groups) =>
     groups.flatMap((group) => group.hooks.map((handler) => handler.command)),
   );
+}
+
+function writeProjectFile(path: string, content: string): void {
+  writeFileSync(join(project, path), content);
+}
+
+function readProjectFile(path: string): string {
+  return readFileSync(join(project, path), "utf8");
+}
+
+function writePackage(data: object, indent: string | number = 2): string {
+  const text = `${JSON.stringify(data, null, indent)}\n`;
+  writeProjectFile("package.json", text);
+  return text;
+}
+
+function appFilePaths(): string[] {
+  return APP_FILES.map((name) => join("tools", "agent-app", name));
 }
 
 function agentDefinition(): { meta: Record<string, unknown>; body: string } {
@@ -187,6 +217,197 @@ test("훅 등록은 엔진에 있는 훅만 가리킨다", () => {
   );
 
   expect(names.sort()).toEqual([...HOOK_NAMES].sort());
+});
+
+test("웹 프로젝트면 init은 검증 CLI를 쓰고 scripts.app과 .gitignore를 더한다", () => {
+  const data = {
+    name: "web",
+    scripts: { dev: "vite" },
+    dependencies: { react: "^19.0.0" },
+  };
+  writePackage(data, 4);
+
+  const { code, json } = b58(project, "init");
+
+  expect(code).toBe(0);
+  expect(json.files.slice(3)).toEqual([
+    ...appFilePaths().map((path) => ({ path, status: "created" })),
+    { path: "package.json", status: "updated" },
+    { path: ".gitignore", status: "created" },
+  ]);
+  for (const [index, path] of appFilePaths().entries()) {
+    expect(readProjectFile(path)).toBe(
+      readFileSync(join(APP_SOURCE, APP_FILES[index] ?? ""), "utf8"),
+    );
+  }
+  const scripts = { dev: "vite", app: APP_SCRIPT };
+  expect(readProjectFile("package.json")).toBe(
+    `${JSON.stringify({ ...data, scripts }, null, 4)}\n`,
+  );
+  expect(readProjectFile(".gitignore")).toBe(".agent-app/\n");
+  expect(existsSync(join(project, "agent-app.config.json"))).toBe(false);
+  expect(json.appCli).toEqual({
+    web: true,
+    reason: null,
+    script: APP_SCRIPT,
+    playwright: false,
+    next: "npm i -D playwright로 playwright를 설치한 뒤 npm run app -- doctor를 실행한다.",
+  });
+  expect(json.next).toBe(
+    `검증 CLI가 쓰는 playwright가 없다. npm i -D playwright를 실행한다. 그 뒤에 ${START}`,
+  );
+});
+
+test("init은 package.json의 들여쓰기와 끝의 줄바꿈을 그대로 둔다", () => {
+  const data = { name: "web", devDependencies: { next: "^16.0.0" } };
+  writeProjectFile("package.json", JSON.stringify(data, null, "\t"));
+
+  b58(project, "init");
+
+  expect(readProjectFile("package.json")).toBe(
+    JSON.stringify({ ...data, scripts: { app: APP_SCRIPT } }, null, "\t"),
+  );
+});
+
+test("init은 이미 있는 scripts.app을 바꾸지 않고 그 사실을 결과에 적는다", () => {
+  const text = writePackage({
+    scripts: { app: "vite --open" },
+    dependencies: { react: "^19.0.0" },
+    devDependencies: { playwright: "^1.65.0" },
+  });
+
+  const { json } = b58(project, "init");
+
+  expect(readProjectFile("package.json")).toBe(text);
+  expect(json.files).toContainEqual({
+    path: "package.json",
+    status: "unchanged",
+  });
+  expect(json.appCli).toMatchObject({ web: true, script: "vite --open" });
+  expect(json.appCli.next).toBe(
+    `package.json의 scripts.app에 검증 CLI가 아닌 명령이 있다. b58 init은 이 값을 바꾸지 않는다. 검증 CLI를 쓰려면 사용자가 scripts.app을 "${APP_SCRIPT}"로 바꾼다.`,
+  );
+  expect(json.next).toBe(START);
+});
+
+test(".gitignore에 .agent-app이 없을 때만 줄을 바꿔 더한다", () => {
+  writePackage({ dependencies: { react: "^19.0.0" } });
+  writeProjectFile(".gitignore", "node_modules");
+
+  const first = b58(project, "init").json;
+
+  expect(readProjectFile(".gitignore")).toBe("node_modules\n.agent-app/\n");
+  expect(first.files).toContainEqual({ path: ".gitignore", status: "updated" });
+
+  writeProjectFile(".gitignore", "dist\n/.agent-app\n");
+  const second = b58(project, "init").json;
+
+  expect(readProjectFile(".gitignore")).toBe("dist\n/.agent-app\n");
+  expect(second.files).toContainEqual({
+    path: ".gitignore",
+    status: "unchanged",
+  });
+});
+
+test("웹 프로젝트가 아니거나 package.json을 읽을 수 없으면 검증 CLI를 쓰지 않고 이유를 적는다", () => {
+  const cases = [
+    { content: null, reason: "package.json이 없다." },
+    {
+      content: '{"dependencies":{"express":"^5.0.0"}}\n',
+      reason:
+        "package.json의 dependencies와 devDependencies에 react와 next가 없다.",
+    },
+    { content: "{ 깨진 JSON", reason: "package.json을 JSON으로 읽을 수 없다." },
+  ];
+  for (const { content, reason } of cases) {
+    rmSync(join(project, "package.json"), { force: true });
+    if (content !== null) writeProjectFile("package.json", content);
+
+    const { code, json } = b58(project, "init");
+
+    expect(code).toBe(0);
+    expect(json.files.map((file: { path: string }) => file.path)).toEqual([
+      join(".claude", SKILL),
+      join(".claude", AGENT),
+      join(".claude", "settings.json"),
+    ]);
+    expect(json.appCli).toEqual({
+      web: false,
+      reason,
+      script: null,
+      playwright: false,
+      next: NOT_WEB,
+    });
+    expect(json.next).toBe(START);
+    expect(existsSync(join(project, "tools"))).toBe(false);
+    expect(existsSync(join(project, ".gitignore"))).toBe(false);
+    if (content !== null) expect(readProjectFile("package.json")).toBe(content);
+  }
+});
+
+test("init을 다시 실행하면 검증 CLI의 파일은 그대로이고 고친 파일은 엔진의 것으로 바뀐다", () => {
+  writePackage({ dependencies: { react: "^19.0.0" } });
+  b58(project, "init");
+  const written = ["package.json", ".gitignore", ...appFilePaths()];
+  const before = written.map(readProjectFile);
+
+  const again = b58(project, "init").json;
+
+  const statuses = again.files.map((file: { status: string }) => file.status);
+  expect(statuses).toEqual(Array(statuses.length).fill("unchanged"));
+  expect(written.map(readProjectFile)).toEqual(before);
+
+  const [cli = ""] = appFilePaths();
+  writeProjectFile(cli, "// 오래된 판\n");
+  const updated = b58(project, "init").json;
+
+  expect(updated.files).toContainEqual({ path: cli, status: "updated" });
+  expect(readProjectFile(cli)).toBe(
+    readFileSync(join(APP_SOURCE, "cli.mjs"), "utf8"),
+  );
+});
+
+test("Next.js 프로젝트면 init은 검증 CLI의 주소를 3000번 포트로 쓰고, 설정 파일이 있으면 그대로 둔다", () => {
+  writePackage({
+    dependencies: { next: "^16.0.0", react: "^19.0.0" },
+    devDependencies: { playwright: "^1.65.0" },
+  });
+
+  const first = b58(project, "init").json;
+
+  expect(first.files.at(-1)).toEqual({
+    path: "agent-app.config.json",
+    status: "created",
+  });
+  expect(JSON.parse(readProjectFile("agent-app.config.json"))).toEqual({
+    appUrl: "http://localhost:3000",
+  });
+  expect(first.appCli.next).toBe("npm run app -- doctor를 실행한다.");
+
+  writeProjectFile(
+    "agent-app.config.json",
+    '{"appUrl":"http://localhost:4000"}',
+  );
+  const second = b58(project, "init").json;
+
+  expect(second.files.at(-1)).toEqual({
+    path: "agent-app.config.json",
+    status: "unchanged",
+  });
+  expect(readProjectFile("agent-app.config.json")).toBe(
+    '{"appUrl":"http://localhost:4000"}',
+  );
+});
+
+test("playwright 설치 명령은 잠금 파일에 맞는 패키지 관리자로 쓴다", () => {
+  writePackage({ dependencies: { react: "^19.0.0" } });
+  writeProjectFile("pnpm-lock.yaml", "");
+
+  const { json } = b58(project, "init");
+
+  expect(json.next).toBe(
+    `검증 CLI가 쓰는 playwright가 없다. pnpm add -D playwright를 실행한다. 그 뒤에 ${START}`,
+  );
 });
 
 test("검증 에이전트 정의의 이름과 턴 상한은 엔진과 본문에 적힌 값과 같다", () => {
