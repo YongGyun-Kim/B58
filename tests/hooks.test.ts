@@ -698,6 +698,7 @@ test("기준의 줄은 장식과 전각 쌍점을 허용하고 판정할 기준�
     missing: [],
     duplicated: [],
     outOfScope: [],
+    problems: [],
   });
   expect(
     parseVerdict("판정: 통과\n- AC1.1.1: 통과할 것 같다", ["AC1.1.1"]),
@@ -769,6 +770,7 @@ test("참고 구역은 판정, 기준, 범위 밖 변경을 바꾸지 않는다"
     missing: [],
     duplicated: [],
     outOfScope: [],
+    problems: [],
   });
   expect(withOutOfScope.outOfScope).toEqual(["package.json의 버전을 올렸다"]);
 });
@@ -787,6 +789,57 @@ test("참고 구역이 있는 통과 판정으로 검증 단계를 마친다", (
     verdict: "pass",
     outOfScope: [],
   });
+});
+
+test("문제 구역의 항목을 문제 하나씩 읽고 들여 쓴 줄은 그 문제에 잇는다", () => {
+  const parsed = parseVerdict(
+    [
+      "판정: **문제 있음**",
+      "작업: add-login",
+      "",
+      "기준",
+      CHECKED,
+      "",
+      "## **문제**:",
+      "",
+      "- 화면을 열어 둔 채 달이 바뀌면 지난달 합계가 그대로 보인다",
+      "  1. 1월 31일 23시 59분에 화면을 연다",
+      "  2. 1분 기다린다",
+      "",
+      "* `src/total.ts`의 합계가 음수로 나온다",
+      "",
+      "범위 밖 변경",
+      "- 없음",
+      "",
+      "참고",
+      "- 변경 전부터 로그인 화면의 글자가 잘린다",
+    ].join("\n"),
+  );
+
+  expect(parsed.verdict).toBe("issues");
+  expect(parsed.problems).toEqual([
+    "화면을 열어 둔 채 달이 바뀌면 지난달 합계가 그대로 보인다\n1. 1월 31일 23시 59분에 화면을 연다\n2. 1분 기다린다",
+    "src/total.ts의 합계가 음수로 나온다",
+  ]);
+});
+
+test("문제 구역이 없음이거나 없으면 문제는 빈 목록이다", () => {
+  expect(parseVerdict(WITH_NOTES).problems).toEqual([]);
+  expect(parseVerdict(`판정: 통과\n\n기준\n${CHECKED}`).problems).toEqual([]);
+  expect(parseVerdict("").problems).toEqual([]);
+  expect(parseVerdict("판정: 문제 있음\n문제 있음").problems).toEqual([]);
+});
+
+test("예전 형식의 판정 글에서도 문제를 읽는다", () => {
+  const ended = parseVerdict(
+    "판정: 문제 있음\n\n문제\n- 타이머가 시작하지 않는다\n\n범위 밖 변경\n- 없음",
+  );
+  const last = parseVerdict(
+    "판정: 문제 있음\n- AC1.1.2: 실패. 세션이 남았다\n\n문제\n- 세션이 남는다\n  - 로그아웃 뒤에 새로 고친다",
+  );
+
+  expect(ended.problems).toEqual(["타이머가 시작하지 않는다"]);
+  expect(last.problems).toEqual(["세션이 남는다\n- 로그아웃 뒤에 새로 고친다"]);
 });
 
 test("b58 brief를 엔진 명령으로 읽는다", () => {

@@ -78,6 +78,7 @@ export type VerificationRecorded = {
   missing: string[];
   duplicated: string[];
   outOfScope: string[];
+  problems: string[];
 };
 
 export type ApprovalRequested = {
@@ -129,6 +130,8 @@ export type WorkState = {
     verification: Verification | null;
   } | null;
   verification: Verification | null;
+  // 이 작업에 기록된 모든 판정의 문제다. 기록 순서대로 쌓는다. verification은 보고 한 번에 쓰이고 지워지므로 따로 둔다.
+  verificationProblems: string[];
   reportsWithoutVerdict: number;
   approvalRequest: {
     seq: number;
@@ -299,6 +302,8 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
     const missing = optionalList(data.missing, isString);
     const duplicated = optionalList(data.duplicated, isString);
     const outOfScope = optionalList(data.outOfScope, isString);
+    // 0.9.7까지의 엔진은 문제를 기록하지 않았다. 없으면 빈 목록으로 읽는다.
+    const problems = optionalList(data.problems, isString);
     if (
       typeof stage === "string" &&
       isVerdict(verdict) &&
@@ -307,7 +312,8 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       criteria !== null &&
       missing !== null &&
       duplicated !== null &&
-      outOfScope !== null
+      outOfScope !== null &&
+      problems !== null
     ) {
       return {
         seq,
@@ -321,6 +327,7 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
         missing,
         duplicated,
         outOfScope,
+        problems,
       };
     }
   }
@@ -386,6 +393,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     })),
     lastReport: null,
     verification: null,
+    verificationProblems: [],
     reportsWithoutVerdict: 0,
     approvalRequest: null,
     requests: [],
@@ -399,6 +407,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     if (event.type === "verification-recorded") {
       const { seq, type, agent, ...verification } = event;
       state.verification = verification;
+      state.verificationProblems.push(...verification.problems);
       continue;
     }
     if (event.type === "approval-requested") {
