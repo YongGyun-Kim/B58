@@ -41,6 +41,7 @@ function build(version: string, out: string, targets: string[]): void {
           "--asset=core/stages",
           "--asset=core/checks",
           "--asset=harness",
+          "--asset=core/guardrails/tools/agent-app",
           "core/engine/cli.ts",
           `--outfile=${binary}`,
         ],
