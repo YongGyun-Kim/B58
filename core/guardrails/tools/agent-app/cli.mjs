@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +33,7 @@ ${Object.entries(COMMANDS)
   [data-testid=save]         CSS 선택자
 
 설정: agent-app.config.json 또는 환경 변수
-  APP_URL (기본 http://localhost:5173), API_URL (기본 http://localhost:3000), AGENT_APP_PORT (기본 9333)
+  APP_URL (기본 http://localhost:5173), API_URL (기본 http://localhost:3000), AGENT_APP_PORT (기본: 프로젝트 폴더마다 다른 9300~9899의 값)
   AGENT_APP_CHROME: Playwright 브라우저 대신 쓸 Chrome/Chromium 실행 파일 경로
   지정하지 않았고 Playwright의 Chromium도 없으면 시스템에 설치된 Chrome이나 Chromium을 흔한 경로에서 찾는다
 
@@ -49,11 +50,16 @@ class CliError extends Error {
   }
 }
 
+// 디버깅 포트의 기본값을 프로젝트 폴더의 경로에서 만든다.
+// 포트가 같으면 launch가 다른 프로젝트의 브라우저를 이미 떠 있는 것으로 보고 그 브라우저를 조작한다.
+const defaultPort = () =>
+  9300 + (createHash("sha1").update(process.cwd()).digest().readUInt16BE(0) % 600);
+
 const loadConfig = async () => {
   const defaults = {
     appUrl: "http://localhost:5173",
     apiUrl: "http://localhost:3000",
-    port: 9333,
+    port: defaultPort(),
     viewport: { width: 1280, height: 800 },
     settleMs: 300,
     timeoutMs: 10000,
