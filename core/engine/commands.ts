@@ -420,6 +420,7 @@ function runChecks(
           check.id,
           facts.criteria,
           workFiles(root, state),
+          state.base,
         ),
       );
     }
