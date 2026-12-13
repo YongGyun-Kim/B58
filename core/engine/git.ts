@@ -51,6 +51,37 @@ export function changesSince(root: string, commit: string): string[] | null {
     .sort();
 }
 
+// commit 이후에 path에 더하거나 고친 줄이다. 커밋하지 않은 변경도 넣는다.
+// git이 추적하지 않는 새 파일이거나 git을 실행할 수 없으면 null이다. 부르는 쪽이 파일 전체를 읽는다.
+export function addedLines(
+  root: string,
+  commit: string,
+  path: string,
+): string | null {
+  const diff = git(root, [
+    "--literal-pathspecs",
+    "diff",
+    "--unified=0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--relative",
+    commit,
+    "--",
+    path,
+  ]);
+  if (diff === null || diff === "") return null;
+  const lines = diff.split("\n");
+  const first = lines.findIndex((line) => line.startsWith("@@"));
+  if (first === -1) return "";
+  return lines
+    .slice(first)
+    .filter((line) => line.startsWith("+"))
+    .map((line) => line.slice(1))
+    .join("\n");
+}
+
 export type WorkChanges = {
   changedFiles: string[] | null;
   changedBeforeStart: string[] | null;

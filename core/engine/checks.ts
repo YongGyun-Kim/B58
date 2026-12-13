@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckDefinition, CommandCheck } from "./definitions.ts";
+import { addedLines } from "./git.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 import {
   RECORD_DIR,
@@ -541,13 +542,15 @@ function objectParticle(id: string): string {
   return /[2459]$/.test(id) ? "를" : "을";
 }
 
-// changed는 이 작업에서 바뀐 파일이다. ID는 문서 안에서만 고유해서 다른 작업의 테스트 이름과 겹친다.
-// 그래서 바뀐 파일의 테스트만 센다. changed가 null이면 알 수 없으므로 모든 테스트 파일에서 찾는다.
+// changed는 이 작업에서 바뀐 파일이고 start는 작업을 시작한 커밋이다. ID는 문서 안에서만 고유해서 다른 작업의 테스트 이름과 겹친다.
+// 그래서 바뀐 파일에서, start를 알면 그 뒤에 더하거나 고친 줄에서만 찾는다. 앞 작업의 테스트가 같은 파일에 있는 일이 흔하기 때문이다.
+// changed가 null이면 알 수 없으므로 모든 테스트 파일에서 찾는다.
 export function checkCriteriaTests(
   root: string,
   id: string,
   criteria: Criterion[],
   changed: string[] | null,
+  start: string | null = null,
 ): CriteriaTestsRun {
   const automated = criteria
     .filter((criterion) => criterion.method === AUTOMATED_TEST)
@@ -578,8 +581,21 @@ export function checkCriteriaTests(
     path,
     text: readTestFile(root, path),
   }));
-  const files = all.filter((file) => scope === null || scope.has(file.path));
-  const others = all.filter((file) => scope !== null && !scope.has(file.path));
+  const byLine = scope !== null && start !== null;
+  const files = all
+    .filter((file) => scope === null || scope.has(file.path))
+    .map((file) =>
+      byLine
+        ? {
+            path: file.path,
+            text: addedLines(root, start, file.path) ?? file.text,
+          }
+        : file,
+    );
+  // 줄 단위로 볼 때는 바뀐 파일의 바뀌지 않은 줄에 있는 테스트도 다른 작업의 것이다.
+  const others = byLine
+    ? all
+    : all.filter((file) => scope !== null && !scope.has(file.path));
   const containing = (
     list: { path: string; text: string }[],
     criterion: string,
@@ -602,7 +618,15 @@ export function checkCriteriaTests(
     if (paths.length > 0) outside[criterion] = paths;
   }
   const passed = missing.length === 0;
-  const where = scope === null ? "테스트 파일" : "이 작업에서 바뀐 테스트 파일";
+  const where =
+    scope === null
+      ? "테스트 파일"
+      : byLine
+        ? "이 작업에서 더하거나 고친 테스트 코드"
+        : "이 작업에서 바뀐 테스트 파일";
+  const absent = byLine
+    ? "이 작업에서 더하거나 고친 줄에 없다"
+    : "이 작업에서 바뀐 파일에 없다";
   const note =
     scope === null
       ? " 이 작업에서 바뀐 파일을 알 수 없어서 모든 테스트 파일에서 찾았다."
@@ -618,7 +642,7 @@ export function checkCriteriaTests(
       const paths = outside[criterion];
       return paths === undefined
         ? `${head} 없다.`
-        : `${head} 이 작업에서 바뀐 파일에 없다. ${paths.join(", ")}의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.`;
+        : `${head} ${absent}. ${paths.join(", ")}의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.`;
     }),
     testFiles: files.length,
     reason: passed
@@ -626,7 +650,7 @@ export function checkCriteriaTests(
       : `${AUTOMATED_TEST} 기준 ${missing.length}개를 이름에 쓴 테스트가 ${where}에 없다.${note}`,
     next: passed
       ? ""
-      : `problems의 기준마다 그 ID를 이름에 쓴 테스트를 만든다. 테스트 파일은 경로에 test, tests, __tests__, e2e 폴더가 있거나 이름에 .test. 나 .spec.가 들어간 파일이다.${scope === null ? "" : " 이 작업에서 더하거나 고친 파일만 센다."}`,
+      : `problems의 기준마다 그 ID를 이름에 쓴 테스트를 만든다. 테스트 파일은 경로에 test, tests, __tests__, e2e 폴더가 있거나 이름에 .test. 나 .spec.가 들어간 파일이다.${scope === null ? "" : byLine ? " 이 작업에서 더하거나 고친 줄만 센다. 앞 작업의 테스트와 ID가 같아도 이 작업의 테스트를 따로 쓴다." : " 이 작업에서 더하거나 고친 파일만 센다."}`,
   };
 }
 

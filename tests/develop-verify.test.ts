@@ -1359,13 +1359,15 @@ test("새 칸이 없는 이전 요약과는 그 칸을 비교하지 않고 unlis
   expect(json.review.changes.unlisted).toBe(true);
 });
 
-test("criteria-tests는 이 작업에서 바뀐 파일의 테스트만 센다", () => {
+test("criteria-tests는 이 작업에서 더하거나 고친 줄의 테스트만 센다", () => {
   rmSync(project, { recursive: true, force: true });
   project = makeProject();
   git("init", "-q");
   git("add", ".");
   git("commit", "-q", "-m", "앞 작업");
   startDeveloping(project);
+  const problemOf = (id: string) =>
+    `${id} 이름에 쓴 테스트가 이 작업에서 더하거나 고친 줄에 없다. tests/login.test.ts의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.`;
 
   const stale = b58(project, "report");
 
@@ -1373,21 +1375,67 @@ test("criteria-tests는 이 작업에서 바뀐 파일의 테스트만 센다", 
   const linked = checkOf(stale.json, "criteria-tests");
   expect(linked.passed).toBe(false);
   expect(linked.output?.problems).toEqual([
-    "AC1.1.1을 이름에 쓴 테스트가 이 작업에서 바뀐 파일에 없다. tests/login.test.ts의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.",
-    "AC1.1.2를 이름에 쓴 테스트가 이 작업에서 바뀐 파일에 없다. tests/login.test.ts의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.",
+    problemOf("AC1.1.1을"),
+    problemOf("AC1.1.2를"),
   ]);
 
+  // 앞 작업의 테스트가 있는 파일에 주석만 더해서는 통과하지 않는다.
   appendFileSync(join(project, "tests", "login.test.ts"), "// 고쳤다\n");
-  expect(b58(project, "report").json.nextStage).toBe("11-verify");
+  const touched = checkOf(b58(project, "report").json, "criteria-tests");
+  expect(touched.passed).toBe(false);
+  expect(touched.output?.problems).toEqual([
+    problemOf("AC1.1.1을"),
+    problemOf("AC1.1.2를"),
+  ]);
+
+  // git이 추적하지 않는 새 테스트 파일은 전체가 이 작업의 것이다.
+  write(
+    "tests/logout.test.ts",
+    'test("AC1.1.1 로그아웃하면 세션을 지운다", () => {});\n',
+  );
+  const half = checkOf(b58(project, "report").json, "criteria-tests");
+  expect(half.passed).toBe(false);
+  expect(half.output?.problems).toEqual([problemOf("AC1.1.2를")]);
+
+  // 앞 작업의 테스트가 있는 파일에 이 작업의 테스트를 더하면 그 줄을 센다.
+  appendFileSync(
+    join(project, "tests", "login.test.ts"),
+    'test("AC1.1.2 로그아웃한 뒤에는 세션이 없다", () => {});\n',
+  );
+  const done = b58(project, "report");
+  expect(checkOf(done.json, "criteria-tests").passed).toBe(true);
+  expect(done.json.nextStage).toBe("11-verify");
 });
 
-test("시작 전부터 바뀌어 있던 테스트 파일은 이 작업에서 바뀐 파일로 친다", () => {
+test("앞 작업의 테스트 이름을 고치면 그 줄을 이 작업의 테스트로 센다", () => {
   rmSync(project, { recursive: true, force: true });
   project = makeProject();
   git("init", "-q");
   git("add", ".");
   git("commit", "-q", "-m", "앞 작업");
-  appendFileSync(join(project, "tests", "login.test.ts"), "// 시작 전\n");
+  startDeveloping(project);
+  writeFileSync(
+    join(project, "tests", "login.test.ts"),
+    LOGIN_TESTS.replace("세션을 만든다", "세션과 쿠키를 만든다"),
+  );
+
+  const linked = checkOf(b58(project, "report").json, "criteria-tests");
+
+  expect(linked.passed).toBe(false);
+  expect(linked.output?.problems).toEqual([
+    "AC1.1.2를 이름에 쓴 테스트가 이 작업에서 더하거나 고친 줄에 없다. tests/login.test.ts의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.",
+  ]);
+});
+
+test("시작 전부터 커밋하지 않은 테스트는 이 작업의 테스트로 친다", () => {
+  rmSync(project, { recursive: true, force: true });
+  project = makeProject();
+  const file = join(project, "tests", "login.test.ts");
+  writeFileSync(file, "// 아직 테스트가 없다\n");
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "앞 작업");
+  writeFileSync(file, LOGIN_TESTS);
   startDeveloping(project);
 
   const { json } = b58(project, "report");
