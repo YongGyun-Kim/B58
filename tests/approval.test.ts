@@ -379,9 +379,7 @@ test("대화 기록에 사람이 친 글이라고 적혀 있으면 그 사실을
   });
 });
 
-test("승인 요청이 없으면 사용자의 입력을 적지 않는다", () => {
-  b58(project, "start", WORK, "--title", "로그인");
-
+test("열린 작업이 없으면 사용자의 입력을 적지 않는다", () => {
   const result = userTypes(project, "prompt-1");
 
   expect(result).toEqual({ code: 0, stdout: "", stderr: "" });

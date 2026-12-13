@@ -4,6 +4,7 @@ import { recordVerification } from "./commands.ts";
 import { loadChecks, loadStages, stageHasBuiltin } from "./definitions.ts";
 import { isRecord } from "./errors.ts";
 import {
+  CANCEL_REQUEST,
   clearGrant,
   isSessionId,
   readSession,
@@ -38,7 +39,7 @@ export type HookResult = { code: 0 | 2; stdout?: string; stderr?: string };
 
 const ALLOW: HookResult = { code: 0 };
 const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-const PROGRESS_COMMANDS = ["start", "next", "report", "approve"];
+const PROGRESS_COMMANDS = ["start", "next", "report", "approve", "cancel"];
 const ENGINE_COMMANDS = [
   ...PROGRESS_COMMANDS,
   "brief",
@@ -88,11 +89,15 @@ const DENY_RECORD_SHELL = `${RECORD_DIR}이 들어 있는 셸 명령을 거부�
 const DENY_HOOK_COMMAND =
   "b58 hook 명령은 하네스가 실행한다. 이 호출을 거부했다. 작업을 이어서 하려면 b58 next를 실행한다.";
 const DENY_DELEGATED_PROGRESS =
-  "b58 start, next, report, approve는 메인 세션이 실행한다. 이 호출을 거부했다. 맡은 일의 결과를 정리해서 돌려준다.";
+  "b58 start, next, report, approve, cancel은 메인 세션이 실행한다. 이 호출을 거부했다. 맡은 일의 결과를 정리해서 돌려준다.";
 const DENY_APPROVAL =
   "b58 approve 호출을 거부했다. 승인은 사용자가 승인 요청 뒤에 직접 입력한 턴에서만 기록한다. 이 턴은 그런 턴이 아니다. 문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다.";
 const DENY_HOST_TURN =
   "b58 approve 호출을 거부했다. Claude Code의 대화 기록에 이 턴을 사람이 시작하지 않았다고 적혀 있다. 문서를 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다.";
+const DENY_CANCEL =
+  "b58 cancel 호출을 거부했다. 작업을 그만두는 것은 이 작업을 시작한 뒤에 사용자가 직접 입력한 턴에서만 기록한다. 이 턴은 그런 턴이 아니다. 그만둘지 사용자에게 묻고 멈춘다.";
+const DENY_CANCEL_HOST_TURN =
+  "b58 cancel 호출을 거부했다. Claude Code의 대화 기록에 이 턴을 사람이 시작하지 않았다고 적혀 있다. 그만둘지 사용자에게 묻고 멈춘다.";
 
 function deny(reason: string): HookResult {
   return { code: 2, stderr: reason };
@@ -168,40 +173,73 @@ function rememberSession(root: string, session: string, works: string[]): void {
   });
 }
 
-function confirmApproval(
-  root: string,
-  input: HookInput,
-  call: EngineCall,
-): string | null {
+// 호출이 가리키는 열린 작업이다. 작업을 지정하지 않았으면 열린 작업이 하나일 때만 그 작업이다.
+function targetOf(root: string, call: EngineCall): WorkState | undefined {
   const open = listOpenWorks(root).map((item) => item.state);
   const [only, ...others] = open;
-  const target =
-    call.work === null
-      ? others.length === 0
-        ? only
-        : undefined
-      : open.find((state) => state.id === call.work);
-  const request = target?.approvalRequest ?? null;
-  if (target === undefined || request === null) return null;
-  clearGrant(root, target.id);
+  return call.work === null
+    ? others.length === 0
+      ? only
+      : undefined
+    : open.find((state) => state.id === call.work);
+}
+
+// 이 턴이 after의 사건보다 뒤에 사용자가 직접 입력한 턴인지 확인한다. 맞으면 확인 기록을 쓰고 null을, 아니면 거부할 이유를 돌려준다.
+function confirmTurn(
+  root: string,
+  input: HookInput,
+  work: string,
+  after: { seq: number; at: string },
+  refusals: { untyped: string; host: string },
+): string | null {
+  clearGrant(root, work);
   const session = input.session_id;
   const prompt = text(input.prompt_id);
-  if (!isSessionId(session) || prompt === null) return DENY_APPROVAL;
+  if (!isSessionId(session) || prompt === null) return refusals.untyped;
   const typed = readSession(root, session)?.prompts.find(
     (item) => item.id === prompt,
   );
-  if (typed === undefined || typed.at <= request.at) return DENY_APPROVAL;
+  if (typed === undefined || typed.at <= after.at) return refusals.untyped;
   const origin = transcriptOrigin(input.transcript_path, prompt);
-  if (origin === "host") return DENY_HOST_TURN;
+  if (origin === "host") return refusals.host;
   writeGrant(root, {
-    work: target.id,
-    request: request.seq,
+    work,
+    request: after.seq,
     session,
     prompt,
     origin,
     at: new Date().toISOString(),
   });
   return null;
+}
+
+function confirmApproval(
+  root: string,
+  input: HookInput,
+  call: EngineCall,
+): string | null {
+  const target = targetOf(root, call);
+  const request = target?.approvalRequest ?? null;
+  if (target === undefined || request === null) return null;
+  return confirmTurn(root, input, target.id, request, {
+    untyped: DENY_APPROVAL,
+    host: DENY_HOST_TURN,
+  });
+}
+
+// 작업을 시작한 뒤에 사용자가 입력한 턴이어야 한다. 작업을 시작한 턴의 입력은 시작보다 먼저 들어왔으므로 거부한다.
+function confirmCancel(
+  root: string,
+  input: HookInput,
+  call: EngineCall,
+): string | null {
+  const target = targetOf(root, call);
+  if (target === undefined) return null;
+  const started = { seq: CANCEL_REQUEST, at: target.startedAt };
+  return confirmTurn(root, input, target.id, started, {
+    untyped: DENY_CANCEL,
+    host: DENY_CANCEL_HOST_TURN,
+  });
 }
 
 function preToolUse(input: HookInput): HookResult {
@@ -236,6 +274,10 @@ function preToolUse(input: HookInput): HookResult {
   if (RECORD_MENTION.test(command)) return deny(DENY_RECORD_SHELL);
   for (const call of calls.filter((item) => item.name === "approve")) {
     const refusal = confirmApproval(place.root, input, call);
+    if (refusal !== null) return deny(refusal);
+  }
+  for (const call of calls.filter((item) => item.name === "cancel")) {
+    const refusal = confirmCancel(place.root, input, call);
     if (refusal !== null) return deny(refusal);
   }
   const session = input.session_id;
@@ -443,10 +485,8 @@ function userPromptSubmit(input: HookInput): HookResult {
   if (place === null || !isSessionId(session)) return ALLOW;
   if (prompt === null || id === null || isHostPrompt(prompt)) return ALLOW;
   if (text(input.agent_id) !== null) return ALLOW;
-  const requested = listOpenWorks(place.root).some(
-    (work) => work.state.approvalRequest !== null,
-  );
-  if (!requested) return ALLOW;
+  // 승인(b58 approve)과 그만두기(b58 cancel)가 이 기록을 쓴다. 둘 다 열린 작업에만 쓰는 명령이다.
+  if (listOpenWorks(place.root).length === 0) return ALLOW;
   const known = readSession(place.root, session);
   const at = new Date().toISOString();
   const prompts = (known?.prompts ?? []).filter((item) => item.id !== id);

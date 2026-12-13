@@ -1258,7 +1258,9 @@ test("brief는 사용법 글에 있다", () => {
   const help = run(project, ["--help"]).stdout;
 
   expect(help).toContain("brief");
-  expect(help).toContain("next, report, approve, brief, status의 대상 작업");
+  expect(help).toContain(
+    "next, report, approve, cancel, brief, status의 대상 작업",
+  );
 });
 
 test("검증 에이전트의 기준별 판정과 범위 밖 변경을 기록한다", () => {
