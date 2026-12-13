@@ -122,7 +122,12 @@ test("검사가 통과하면 다음 단계로 넘어가고 마지막 단계 뒤�
   verifierStops(project, "판정: 통과");
   const verify = b58(project, "report");
   expect(verify.code).toBe(0);
-  expect(verify.json.nextStage).toBeNull();
+  expect(verify.json.nextStage).toBe("12-features");
+  expect(b58(project, "next").json.stage.id).toBe("12-features");
+
+  const features = b58(project, "report");
+  expect(features.code).toBe(0);
+  expect(features.json.nextStage).toBeNull();
   expect(b58(project, "next", "--work", "add-login").json.done).toBe(true);
   expect(b58(project, "next").json.error.code).toBe("no-open-work");
   expect(b58(project, "report", "--work", "add-login").json.error.code).toBe(

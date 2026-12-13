@@ -339,6 +339,7 @@ test("열린 작업이 없으면 종료를 막지 않는다", () => {
   bash("b58 next");
   verifierStops(project, PASS);
   b58(project, "report");
+  b58(project, "report");
 
   expect(stops().decision).toBeNull();
 });
@@ -361,6 +362,7 @@ test("이 세션이 다루지 않은 작업 때문에 종료를 막지 않는다
   const mine = stops();
   b58(project, "report", "--work", "add-login");
   verifierStops(project, `판정: 통과\n작업: add-login\n${CHECKED}`);
+  b58(project, "report", "--work", "add-login");
   b58(project, "report", "--work", "add-login");
   const afterMine = stops();
 
@@ -410,7 +412,7 @@ test("검증 에이전트의 통과 판정이 있어야 검증 단계가 통과�
   expect(directive.verification.needed).toBe(true);
   expect(directive.verification.recorded.verdict).toBe("pass");
   expect(passed.code).toBe(0);
-  expect(passed.json.nextStage).toBeNull();
+  expect(passed.json.nextStage).toBe("12-features");
   expect(events().map((event) => event.type)).toEqual([
     "work-started",
     "stage-reported",

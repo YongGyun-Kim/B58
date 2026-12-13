@@ -30,11 +30,15 @@ function build(version: string, out: string, targets: string[]): void {
   try {
     for (const target of targets) {
       const binary = join(work, `b58-${target}`);
+      // 기능 지도의 import 계산은 Bun.resolveSync로 제품의 tsconfig.json의 paths와 package.json의 imports를 푼다.
+      // 실행 파일은 이 두 파일을 기본으로 읽지 않아서 두 옵션으로 켠다. 끄면 @/ 같은 별칭이 풀리지 않는다.
       const result = spawnSync(
         process.execPath,
         [
           "build",
           "--compile",
+          "--compile-autoload-tsconfig",
+          "--compile-autoload-package-json",
           `--target=bun-${target}`,
           "--define",
           `B58_VERSION=${JSON.stringify(version)}`,

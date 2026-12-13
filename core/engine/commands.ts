@@ -20,6 +20,12 @@ import {
   type StageDefinition,
 } from "./definitions.ts";
 import { EngineError } from "./errors.ts";
+import {
+  checkFeatureMap,
+  describeEarlierMaps,
+  describeFeatures,
+  describeMapChanges,
+} from "./features.ts";
 import { changesSince, headCommit, workChanges } from "./git.ts";
 import { takeGrant } from "./local.ts";
 import {
@@ -29,10 +35,12 @@ import {
   readWork,
   rootForNewRecord,
   withWorkLock,
+  WORK_ID,
   workExists,
   writeEvidence,
   type CheckRecord,
   type DocumentRef,
+  type Verification,
   type VerificationRecorded,
   type WorkState,
 } from "./record.ts";
@@ -55,8 +63,6 @@ import {
   type SpecSnapshot,
 } from "./snapshot.ts";
 import { VERSION } from "./version.ts";
-
-export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
 
@@ -154,15 +160,40 @@ function specFacts(root: string, work: string): SpecFacts {
   };
 }
 
+// 검증 검사를 통과한 보고에 쓰인 판정이다. 검증 단계 뒤의 단계에서도 읽는다.
+function passedVerification(state: WorkState): Verification | null {
+  const report = [...state.passedReports]
+    .reverse()
+    .find((item) => item.verification !== null);
+  return report?.verification ?? null;
+}
+
+// 이 작업에서 검증 에이전트가 실행해서 통과로 판정한 기준의 ID다.
+function verifiedCriteria(state: WorkState): string[] {
+  return (passedVerification(state)?.criteria ?? [])
+    .filter((criterion) => criterion.result === "pass")
+    .map((criterion) => criterion.id);
+}
+
+// 검사마다 그 검사를 실행한 단계 가운데 마지막으로 통과한 보고의 기록이다. 순서는 검사가 처음 나온 순서다.
+function lastPassedChecks(state: WorkState): CheckRecord[] {
+  const latest = new Map<string, CheckRecord>();
+  for (const report of state.passedReports) {
+    for (const check of report.checks) latest.set(check.id, check);
+  }
+  return [...latest.values()];
+}
+
 function describeCompletion(root: string, state: WorkState) {
   const spec = summarizeSpec(root, state.id);
   const criteria = spec?.criteria ?? [];
-  const final = state.lastReport;
-  const verdicts = final?.verification?.criteria ?? [];
+  const verification = passedVerification(state);
+  const verdicts = verification?.criteria ?? [];
   const notes = (result: string) =>
     verdicts
       .filter((item) => item.result === result)
       .map(({ id, note }) => ({ id, note }));
+  const changes = changedFilesOf(root, state);
   return {
     purpose: spec?.purpose ?? null,
     tested: idsWith(criteria, AUTOMATED_TEST),
@@ -171,16 +202,17 @@ function describeCompletion(root: string, state: WorkState) {
     userChecks: criteria
       .filter((criterion) => criterion.method === USER_CHECK)
       .map(({ id, then }) => ({ id, then })),
-    skippedChecks: (final?.checks ?? []).flatMap((check) =>
+    skippedChecks: lastPassedChecks(state).flatMap((check) =>
       check.skipped === true
         ? [{ id: check.id, reason: check.reason ?? "" }]
         : [],
     ),
-    outOfScope: final?.verification?.outOfScope ?? [],
+    outOfScope: verification?.outOfScope ?? [],
     weakDecisions: (spec?.decisions ?? [])
       .filter((decision) => decision.basis === WEAK_BASIS)
       .map(({ id, text }) => ({ id, text })),
-    ...changedFilesOf(root, state),
+    ...changes,
+    ...describeMapChanges(root, state.base, changes.changedFiles),
   };
 }
 
@@ -336,6 +368,15 @@ export function next(root: string, work: string | undefined) {
           },
         }
       : {}),
+    ...(uses(checks, "feature-map")
+      ? {
+          features: describeFeatures(
+            root,
+            changedFilesOf(root, state).changedFiles,
+            verifiedCriteria(state),
+          ),
+        }
+      : {}),
     lastAttempt: last !== null && last.stage === stage.id ? last : null,
     after:
       "일을 마치면 b58 report를 실행한다. 엔진이 검사를 실행하고 이 단계의 완료를 판정한다.",
@@ -423,6 +464,17 @@ function runChecks(
           facts.criteria,
           workFiles(root, state),
           state.base,
+        ),
+      );
+    } else if (check.builtin === "feature-map") {
+      others.set(
+        check.id,
+        checkFeatureMap(
+          root,
+          check.id,
+          state.id,
+          changedFilesOf(root, state).changedFiles,
+          verifiedCriteria(state),
         ),
       );
     }
@@ -656,6 +708,7 @@ export function brief(root: string, work: string | undefined) {
       "b58 report로 형식 검사의 문제를 확인하고 고친다.",
     );
   }
+  const changes = changedFilesOf(root, state);
   return {
     work: { id: state.id, title: state.title },
     purpose: spec.purpose,
@@ -676,7 +729,9 @@ export function brief(root: string, work: string | undefined) {
     assumptions: spec.assumptions.map(({ id, text }) => ({ id, text })),
     // 앞의 검증 에이전트가 찾은 문제다. 새 검증 에이전트가 고친 쪽의 말 없이 직접 다시 확인한다.
     earlierProblems: state.verificationProblems,
-    ...changedFilesOf(root, state),
+    ...changes,
+    // 바뀐 제품 코드 파일에 닿는 지도와 그 지도에 남은 앞 작업의 실행 확인 기준이다. 검증 에이전트가 다시 실행한다.
+    features: describeEarlierMaps(root, state, changes.changedFiles),
     documents: hashDocuments(root, state.id).map((document) => document.path),
   };
 }
@@ -717,11 +772,12 @@ export function recordVerification(
 
 export function status(root: string, work: string | undefined) {
   const ids = work === undefined ? listWorks(root) : [work];
-  // 승인과 승인 요청에 저장한 문서의 요약은 바뀐 것을 계산할 때만 쓴다. 상태 출력에서는 뺀다.
+  // 승인과 승인 요청에 저장한 문서의 요약은 바뀐 것을 계산할 때만 쓴다. 단계마다 통과한 보고는 요약을 만들 때만 쓴다. 상태 출력에서는 뺀다.
   const works = ids.map((id) => {
     const state: Partial<WorkState> = { ...readWork(root, id).state };
     const approval = state.approval ?? null;
     delete state.requests;
+    delete state.passedReports;
     return {
       ...state,
       approval:

@@ -82,6 +82,15 @@ export function addedLines(
     .join("\n");
 }
 
+// commit에 있던 path의 내용이다. path는 root에서 본 상대 경로다. 그 커밋에 파일이 없거나 git을 실행할 수 없으면 null이다.
+export function fileAt(
+  root: string,
+  commit: string,
+  path: string,
+): string | null {
+  return git(root, ["show", `${commit}:./${path}`]);
+}
+
 export type WorkChanges = {
   changedFiles: string[] | null;
   changedBeforeStart: string[] | null;
