@@ -703,7 +703,8 @@ test("한글 경로의 유니코드 정규화가 달라도 기록 폴더와 프�
     expect(record.stderr).toContain("엔진만 쓴다");
     expect(verifier.code).toBe(2);
     expect(verifier.stderr).toContain("검증 에이전트는");
-    expect(reversed.code).toBe(2);
+    // 정규화가 다른 cwd는 macOS의 파일 시스템에서만 같은 폴더다. Linux에서는 없는 폴더라서 지킬 프로젝트를 찾지 못한다.
+    if (process.platform === "darwin") expect(reversed.code).toBe(2);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
