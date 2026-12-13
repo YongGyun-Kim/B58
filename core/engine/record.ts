@@ -103,14 +103,26 @@ export type StageApproved = {
   snapshot: SpecSnapshot | null;
 };
 
+export type WorkCancelled = {
+  seq: number;
+  at: string;
+  type: "work-cancelled";
+  stage: string;
+  reason: string;
+  session: string;
+  prompt: string;
+  origin: PromptOrigin;
+};
+
 export type WorkEvent =
   | WorkStarted
   | StageReported
   | VerificationRecorded
   | ApprovalRequested
-  | StageApproved;
+  | StageApproved
+  | WorkCancelled;
 
-export type StageStatus = "pending" | "active" | "completed";
+export type StageStatus = "pending" | "active" | "completed" | "cancelled";
 
 export type Verification = Omit<VerificationRecorded, "seq" | "type" | "agent">;
 
@@ -156,6 +168,13 @@ export type WorkState = {
     documents: DocumentRef[];
     origin: PromptOrigin;
     snapshot: SpecSnapshot | null;
+  } | null;
+  // 사용자가 그만두라고 해서 닫은 작업이면 그 기록이다. 끝난 작업과 그만둔 작업은 모두 current가 null이고, 이 칸으로 구별한다.
+  cancelled: {
+    at: string;
+    stage: string;
+    reason: string;
+    origin: PromptOrigin;
   } | null;
 };
 
@@ -375,6 +394,20 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       };
     }
   }
+  if (data.type === "work-cancelled") {
+    const { stage, reason, session, prompt, origin } = data;
+    if (
+      typeof stage === "string" &&
+      typeof reason === "string" &&
+      reason.trim() !== "" &&
+      typeof session === "string" &&
+      typeof prompt === "string" &&
+      isPromptOrigin(origin)
+    ) {
+      const type = "work-cancelled";
+      return { seq, at, type, stage, reason, session, prompt, origin };
+    }
+  }
   throw corrupt(file, `${where}의 형식이 맞지 않는다.`);
 }
 
@@ -404,11 +437,21 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     approvalRequest: null,
     requests: [],
     approval: null,
+    cancelled: null,
   };
   const verificationChecks = builtinCheckIds("verification");
   for (const event of events.slice(1)) {
+    // 끝난 작업과 그만둔 작업은 current가 null이라서 그 뒤의 사건은 여기서 걸린다.
     if (event.type === "work-started" || event.stage !== state.current) {
       throw corrupt(file, `${event.seq}번째 사건이 현재 단계와 맞지 않는다.`);
+    }
+    if (event.type === "work-cancelled") {
+      const { at, stage, reason, origin } = event;
+      state.cancelled = { at, stage, reason, origin };
+      const stopped = state.stages.find((item) => item.id === stage);
+      if (stopped !== undefined) stopped.status = "cancelled";
+      state.current = null;
+      continue;
     }
     if (event.type === "verification-recorded") {
       const { seq, type, agent, ...verification } = event;

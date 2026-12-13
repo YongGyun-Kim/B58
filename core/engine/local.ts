@@ -22,8 +22,14 @@ export type Session = {
   prompts: PromptRecord[];
 };
 
+// 그만두기(b58 cancel)의 확인 기록은 작업 시작 사건의 순번에 묶는다.
+// 승인 요청의 순번은 1이 될 수 없으므로 승인의 확인 기록과 섞이지 않는다.
+export const CANCEL_REQUEST = 1;
+
+// 훅이 이 턴을 사용자가 직접 입력한 턴으로 확인했다는 기록이다. b58 approve와 b58 cancel이 한 번 쓰고 지운다.
 export type Grant = {
   work: string;
+  // 사용자의 입력이 이 순번의 사건보다 뒤에 들어왔다. 승인은 승인 요청의 순번이고, 그만두기는 CANCEL_REQUEST다.
   request: number;
   session: string;
   prompt: string;

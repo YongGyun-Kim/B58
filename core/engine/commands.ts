@@ -27,7 +27,7 @@ import {
   describeMapChanges,
 } from "./features.ts";
 import { changesSince, headCommit, workChanges } from "./git.ts";
-import { takeGrant } from "./local.ts";
+import { CANCEL_REQUEST, takeGrant } from "./local.ts";
 import {
   appendEvent,
   listOpenWorks,
@@ -111,6 +111,28 @@ function resolveWork(
     );
   }
   return only;
+}
+
+function refuseCancelled(state: WorkState): void {
+  if (state.cancelled === null) return;
+  throw new EngineError(
+    "work-cancelled",
+    `이미 그만둔 작업이다: ${state.id}. 이유: ${state.cancelled.reason}`,
+    "그만둔 작업은 이어서 하지 않는다. b58 status로 상태를 확인한다.",
+  );
+}
+
+// 그만둔 작업과 끝난 작업이면 오류를 낸다. 열린 작업이면 현재 단계를 돌려준다.
+function openStage(state: WorkState): string {
+  refuseCancelled(state);
+  if (state.current === null) {
+    throw new EngineError(
+      "work-completed",
+      `이미 끝난 작업이다: ${state.id}`,
+      "b58 status로 상태를 확인한다.",
+    );
+  }
+  return state.current;
 }
 
 function resolveStage(root: string, stageId: string): StageChecks {
@@ -332,6 +354,7 @@ function describeApproval(state: WorkState, documents: DocumentRef[]) {
 
 export function next(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
+  refuseCancelled(state);
   const target = { id: state.id, title: state.title };
   if (state.current === null) {
     return {
@@ -496,14 +519,7 @@ function runChecks(
 
 export function approve(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
-  if (state.current === null) {
-    throw new EngineError(
-      "work-completed",
-      `이미 끝난 작업이다: ${state.id}`,
-      "b58 status로 상태를 확인한다.",
-    );
-  }
-  const { stage, checks } = resolveStage(root, state.current);
+  const { stage, checks } = resolveStage(root, openStage(state));
   if (!uses(checks, "approval")) {
     throw new EngineError(
       "approval-not-needed",
@@ -562,6 +578,56 @@ export function approve(root: string, work: string | undefined) {
   });
 }
 
+// 열린 작업을 그만둔 것으로 기록하고 닫는다. 엔진은 파일을 되돌리지 않는다.
+// 이 작업을 시작한 뒤에 사용자가 직접 입력한 턴에서만 기록한다. 그 확인은 승인과 같이 PreToolUse 훅이 한다.
+export function cancel(
+  root: string,
+  work: string | undefined,
+  reason: string | undefined,
+) {
+  const { state } = resolveWork(root, work);
+  openStage(state);
+  return withWorkLock(root, state.id, () => {
+    const { state: fresh, nextSeq } = readWork(root, state.id);
+    const current = openStage(fresh);
+    const grant = takeGrant(root, state.id);
+    if (reason === undefined || reason.trim() === "") {
+      throw new EngineError(
+        "usage",
+        "그만두는 이유가 없다.",
+        'b58 cancel --reason "<이유>" 형식으로 실행한다. 사용자가 그만두라고 한 까닭이나 할 일이 없는 까닭을 쓴다.',
+      );
+    }
+    if (grant === null || grant.request !== CANCEL_REQUEST) {
+      throw new EngineError(
+        "cancel-not-confirmed",
+        "사용자가 이 작업을 시작한 뒤에 직접 입력했다는 기록이 없다. 이 기록은 Claude Code의 훅이 b58 cancel 호출을 확인할 때 만든다.",
+        "그만둘지 사용자에게 묻고 멈춘다. 사용자가 그만두라고 답하면 그 턴에서 b58 cancel을 실행한다.",
+      );
+    }
+    appendEvent(root, state.id, {
+      seq: nextSeq,
+      at: new Date().toISOString(),
+      type: "work-cancelled",
+      stage: current,
+      reason: reason.trim(),
+      session: grant.session,
+      prompt: grant.prompt,
+      origin: grant.origin,
+    });
+    const stages = loadStages(loadChecks());
+    const title = stages.find((stage) => stage.id === current)?.title;
+    return {
+      work: { id: state.id, title: state.title },
+      stage: { id: current, title: title ?? current },
+      reason: reason.trim(),
+      documents: hashDocuments(root, state.id).map((document) => document.path),
+      ...changedFilesOf(root, fresh),
+      next: "엔진은 파일을 되돌리지 않았다. 남은 변경을 사용자에게 알린다. changedFiles와 documents는 이 작업에서 바뀐 채로 남은 파일이다. changedBeforeStart는 시작 전부터 바뀌어 있던 파일이다. changedFiles가 null이면 엔진이 바뀐 파일을 알 수 없다고 알린다.",
+    };
+  });
+}
+
 // 실패한 검사의 안내를 순서대로 모은다. 안내가 없는 검사는 출력을 보고 고치게 한다.
 // 검증 검사의 안내는 b58 report를 실행할 때까지 말한다. 그 안내가 없을 때만 끝에 b58 report를 붙인다.
 function explainFailure(failed: CheckRun[]): string {
@@ -586,14 +652,7 @@ function explainFailure(failed: CheckRun[]): string {
 
 export function report(root: string, work: string | undefined) {
   const { state, nextSeq } = resolveWork(root, work);
-  if (state.current === null) {
-    throw new EngineError(
-      "work-completed",
-      `이미 끝난 작업이다: ${state.id}`,
-      "b58 status로 상태를 확인한다.",
-    );
-  }
-  const { stage, checks } = resolveStage(root, state.current);
+  const { stage, checks } = resolveStage(root, openStage(state));
   const { runs, request } = runChecks(root, state, checks);
   const passed = runs.every((run) => run.passed);
   // 승인 전에 문서를 고쳤을 때 앞의 요청과 비교하려고 요청한 문서의 요약을 함께 쓴다.

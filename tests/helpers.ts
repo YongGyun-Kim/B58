@@ -254,6 +254,23 @@ export function callsApprove(
   });
 }
 
+export function callsCancel(
+  project: string,
+  promptId: string | undefined,
+  work: string,
+  extra: object = {},
+) {
+  return hook(project, "pre-tool-use", {
+    session_id: SPEC_SESSION,
+    prompt_id: promptId,
+    tool_name: "Bash",
+    tool_input: {
+      command: `b58 cancel --work ${work} --reason "사용자가 그만두라고 했다"`,
+    },
+    ...extra,
+  });
+}
+
 export function requestApproval(
   project: string,
   work: string,
