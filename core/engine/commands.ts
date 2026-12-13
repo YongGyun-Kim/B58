@@ -78,7 +78,7 @@ type SpecFacts = {
 
 export type VerdictDetails = Pick<
   VerificationRecorded,
-  "verdict" | "criteria" | "missing" | "duplicated" | "outOfScope"
+  "verdict" | "criteria" | "missing" | "duplicated" | "outOfScope" | "problems"
 >;
 
 function resolveWork(
@@ -672,6 +672,8 @@ export function brief(root: string, work: string | undefined) {
     // 사용자가 만들지 않기로 한 것과 가정이다. 검증 에이전트가 이것 때문에 생기는 문제를 판정에 넣지 않게 한다.
     outOfScope: spec.outOfScope,
     assumptions: spec.assumptions.map(({ id, text }) => ({ id, text })),
+    // 앞의 검증 에이전트가 찾은 문제다. 새 검증 에이전트가 고친 쪽의 말 없이 직접 다시 확인한다.
+    earlierProblems: state.verificationProblems,
     ...changedFilesOf(root, state),
     documents: hashDocuments(root, state.id).map((document) => document.path),
   };
@@ -684,7 +686,8 @@ export function recordVerification(
   agent: string | null,
   message: string,
 ): void {
-  const { verdict, criteria, missing, duplicated, outOfScope } = details;
+  const { verdict, criteria, missing, duplicated, outOfScope, problems } =
+    details;
   withWorkLock(root, work, () => {
     const { state, nextSeq } = readWork(root, work);
     if (state.current === null) return;
@@ -705,6 +708,7 @@ export function recordVerification(
       missing,
       duplicated,
       outOfScope,
+      problems,
     });
   });
 }

@@ -59,6 +59,15 @@ const WORK_LINE = /^작업\s*[:：]\s*(\S+?)[\s.。]*$/;
 const CRITERION_LINE =
   /^([A-Z]+\d+(?:\.\d+)*)\s*[:：]\s*(통과|실패|확인\s*못\s*함)(?=$|[\s.,。:：-])\s*[.,。:：-]?\s*(.*)$/;
 const OUT_OF_SCOPE_TITLE = /^[\s>#]*범위\s*밖\s*변경\s*[:：]?\s*$/;
+const PROBLEMS_TITLE = /^[\s>#]*문제\s*[:：]?\s*$/;
+// 문제 구역은 다음 구역의 제목에서 끝난다. "#"로 시작하는 다른 제목에서도 끝난다.
+const SECTION_TITLES = [
+  OUT_OF_SCOPE_TITLE,
+  /^[\s>#]*참고\s*[:：]?\s*$/,
+  /^[\s>#]*기준\s*[:：]?\s*$/,
+  /^\s*#/,
+];
+const INDENTED = /^\s/;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 const ITEM_DECORATION = /\*\*|`/g;
 const WORK_OPTION = "--work";
@@ -297,6 +306,7 @@ export type ParsedVerdict = {
   missing: string[];
   duplicated: string[];
   outOfScope: string[];
+  problems: string[];
 };
 
 function readOutOfScope(raw: string[]): string[] {
@@ -313,6 +323,32 @@ function readOutOfScope(raw: string[]): string[] {
     if (text !== "" && !EMPTY_ITEM.test(text)) items.push(text);
   }
   return items;
+}
+
+// 들여 쓰지 않은 목록 항목 하나가 문제 하나다. 그 아래의 들여 쓴 줄(재현 순서 등)은 그 문제에 줄바꿈으로 잇는다.
+// 항목이 아닌 줄은 건너뛴다. "없음"뿐이면 빈 목록이다.
+function readProblems(raw: string[]): string[] {
+  const clean = (line: string) => line.replace(ITEM_DECORATION, "").trim();
+  const start = raw.findIndex((line) =>
+    PROBLEMS_TITLE.test(line.replace(ITEM_DECORATION, "")),
+  );
+  if (start === -1) return [];
+  const problems: string[][] = [];
+  for (const line of raw.slice(start + 1)) {
+    if (line.trim() === "") continue;
+    const plain = line.replace(ITEM_DECORATION, "");
+    if (SECTION_TITLES.some((title) => title.test(plain))) break;
+    const item = LIST_ITEM.exec(line);
+    const current = problems.at(-1);
+    if (item !== null && !INDENTED.test(line)) {
+      problems.push([clean(item[1] ?? "")]);
+    } else if (INDENTED.test(line) && current !== undefined) {
+      current.push(clean(line));
+    }
+  }
+  return problems
+    .map((lines) => lines.join("\n"))
+    .filter((text) => text !== "" && !EMPTY_ITEM.test(text));
 }
 
 // expected는 판정 방법이 실행 확인인 기준의 ID다. 기준마다 줄이 정확히 하나 있어야 판정으로 친다.
@@ -364,6 +400,7 @@ export function parseVerdict(
     missing,
     duplicated,
     outOfScope: readOutOfScope(raw),
+    problems: readProblems(raw),
   };
 }
 

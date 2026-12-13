@@ -270,6 +270,72 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
   expect(done.summary).toEqual(verified.json.summary);
 });
 
+function verdictWith(problem: string): string {
+  return TIMER_VERDICT.replace("판정: 통과", "판정: 문제 있음").replace(
+    "문제\n- 없음",
+    `문제\n- ${problem}\n  1. timer start를 실행한다`,
+  );
+}
+
+test("brief는 이 작업의 앞 판정에서 나온 문제를 기록 순서대로 준다", () => {
+  approveTimer();
+  b58(project, "report");
+  verifierStops(project, verdictWith("자정이 지나면 남은 시간이 그대로다"));
+  b58(project, "report");
+  verifierStops(project, verdictWith("알림음이 두 번 울린다"));
+  b58(project, "report");
+
+  const { json } = b58(project, "brief", "--work", WORK);
+
+  expect(json.earlierProblems).toEqual([
+    "자정이 지나면 남은 시간이 그대로다\n1. timer start를 실행한다",
+    "알림음이 두 번 울린다\n1. timer start를 실행한다",
+  ]);
+  expect(events().filter((e) => e.type === "verification-recorded")).toEqual([
+    expect.objectContaining({
+      problems: [
+        "자정이 지나면 남은 시간이 그대로다\n1. timer start를 실행한다",
+      ],
+    }),
+    expect.objectContaining({
+      problems: ["알림음이 두 번 울린다\n1. timer start를 실행한다"],
+    }),
+  ]);
+});
+
+test("통과 판정만 있으면 brief의 앞 판정의 문제는 빈 목록이다", () => {
+  approveTimer();
+  b58(project, "report");
+  verifierStops(project, TIMER_VERDICT);
+
+  const { json } = b58(project, "brief", "--work", WORK);
+
+  expect(json.earlierProblems).toEqual([]);
+});
+
+test("문제를 기록하지 않은 예전 판정은 문제가 없는 것으로 읽는다", () => {
+  approveTimer();
+  b58(project, "report");
+  verifierStops(project, verdictWith("자정이 지나면 남은 시간이 그대로다"));
+  const file = join(project, ".b58", "work", WORK, "events.jsonl");
+  const old = events().map((event) => {
+    const written: Record<string, unknown> = { ...event };
+    delete written.problems;
+    return written;
+  });
+  writeFileSync(
+    file,
+    `${old.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+
+  const briefed = b58(project, "brief", "--work", WORK);
+  const reported = b58(project, "report");
+
+  expect(briefed.code).toBe(0);
+  expect(briefed.json.earlierProblems).toEqual([]);
+  expect(checkOf(reported.json, "verification").output?.verdict).toBe("issues");
+});
+
 test("실행 확인 기준이 없으면 검증 단계는 검증 에이전트 없이 통과한다", () => {
   approveTimer(TIMER_WITHOUT_RUN);
   b58(project, "report");
@@ -1026,6 +1092,7 @@ test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 �
     userChecks: ["FR3"],
     outOfScope: ["휴식 타이머"],
     assumptions: [],
+    earlierProblems: [],
     changedFiles: ["added.ts", "app.txt", "커밋한 파일.txt"],
     changedBeforeStart: [],
     documents: ["docs/work/add-timer/requirements.md"],
