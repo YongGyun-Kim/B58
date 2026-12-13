@@ -182,6 +182,15 @@ export function loadStages(
   return stages;
 }
 
+// 이 내장 검사를 쓰는 검사의 ID다. 기록에는 검사의 ID만 남아서 기록을 읽을 때 쓴다.
+export function builtinCheckIds(builtin: BuiltinCheck): Set<string> {
+  const ids = new Set<string>();
+  for (const check of loadChecks().values()) {
+    if ("builtin" in check && check.builtin === builtin) ids.add(check.id);
+  }
+  return ids;
+}
+
 export function stageHasBuiltin(
   stageId: string,
   builtin: BuiltinCheck,

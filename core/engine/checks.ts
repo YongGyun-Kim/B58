@@ -342,7 +342,7 @@ function explainVerification(
     const detail = failed.length > 0 ? ` 실패한 기준: ${list(failed)}.` : "";
     return {
       reason: `검증 에이전트가 문제를 찾았다.${detail}`,
-      next: `증거 파일을 읽고 문제를 고친 뒤 새 검증 에이전트(${VERIFIER_AGENT})에게 넘기고, 그 에이전트가 끝난 뒤에 b58 report를 실행한다.`,
+      next: `증거 파일을 읽는다. 실패한 기준과, 승인받은 요구사항 안에서 고칠 수 있는 문제는 고친 뒤 새 검증 에이전트(${VERIFIER_AGENT})에게 넘기고, 그 에이전트가 끝난 뒤에 b58 report를 실행한다. 요구사항을 더하거나 바꿔야 하는 문제는 코드를 고치기 전에 사용자에게 한 번 묻는다. 사용자가 고치지 말라고 하거나 더한 요구사항을 승인하지 않으면 다시 묻지 않고, 검증 단계 지시문대로 문서의 "범위 밖"에 적어 다시 승인받는다.`,
     };
   }
   if (!needed) {
@@ -360,7 +360,8 @@ function explainVerification(
   if (reports >= VERDICTLESS_REPORT_LIMIT) {
     return {
       reason,
-      next: `판정 없이 실패한 보고가 연속 ${reports}번이다. 검증 에이전트에게 다시 넘기지 않는다. 사용자에게 보고하고 멈춘다.`,
+      // 엔진은 메인 에이전트가 검증 에이전트에게 넘겼는지 알 수 없다. 두 경우를 모두 적는다.
+      next: `판정 없이 실패한 보고가 연속 ${reports}번이다. 검증 에이전트에게 넘겼는데도 판정이 없었으면 다시 넘기지 않고 사용자에게 보고하고 멈춘다. 아직 넘기지 않았으면 새 검증 에이전트(${VERIFIER_AGENT})에게 넘긴다.`,
     };
   }
   return {
