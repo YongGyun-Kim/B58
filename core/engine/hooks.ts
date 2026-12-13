@@ -1,6 +1,6 @@
 import { join, relative, resolve, sep } from "node:path";
 import { approvalStatus, VERIFIER_AGENT } from "./checks.ts";
-import { recordVerification, WORK_ID } from "./commands.ts";
+import { recordVerification } from "./commands.ts";
 import { loadChecks, loadStages, stageHasBuiltin } from "./definitions.ts";
 import { isRecord } from "./errors.ts";
 import {
@@ -14,6 +14,7 @@ import {
   findRoot,
   listOpenWorks,
   RECORD_DIR,
+  WORK_ID,
   type CriterionResult,
   type CriterionVerdict,
   type Verdict,

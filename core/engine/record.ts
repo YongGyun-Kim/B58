@@ -14,6 +14,7 @@ import { EngineError, isRecord, isStringArray } from "./errors.ts";
 import { isSpecSnapshot, type SpecSnapshot } from "./snapshot.ts";
 
 export const RECORD_DIR = ".b58";
+export const WORK_ID = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 const LOCK_WAIT_MS = 5000;
 const LOCK_STALE_MS = 60_000;
@@ -113,6 +114,14 @@ export type StageStatus = "pending" | "active" | "completed";
 
 export type Verification = Omit<VerificationRecorded, "seq" | "type" | "agent">;
 
+export type StageReport = {
+  at: string;
+  stage: string;
+  passed: boolean;
+  checks: CheckRecord[];
+  verification: Verification | null;
+};
+
 export type WorkState = {
   id: string;
   title: string;
@@ -122,13 +131,9 @@ export type WorkState = {
   completedAt: string | null;
   current: string | null;
   stages: { id: string; status: StageStatus; completedAt: string | null }[];
-  lastReport: {
-    at: string;
-    stage: string;
-    passed: boolean;
-    checks: CheckRecord[];
-    verification: Verification | null;
-  } | null;
+  lastReport: StageReport | null;
+  // 단계마다 그 단계를 통과한 보고다. 검증 단계 뒤의 단계와 마지막 요약이 검증 단계의 판정과 건너뛴 검사를 여기서 읽는다.
+  passedReports: StageReport[];
   verification: Verification | null;
   // 이 작업에 기록된 모든 판정의 문제다. 기록 순서대로 쌓는다. verification은 보고 한 번에 쓰이고 지워지므로 따로 둔다.
   verificationProblems: string[];
@@ -392,6 +397,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       completedAt: null,
     })),
     lastReport: null,
+    passedReports: [],
     verification: null,
     verificationProblems: [],
     reportsWithoutVerdict: 0,
@@ -426,7 +432,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     const { at, stage, passed, checks } = event;
     const verification = state.verification;
     const verdict = verification?.verdict ?? "incomplete";
-    state.lastReport = { at, stage, passed, checks, verification };
+    const report = { at, stage, passed, checks, verification };
+    state.lastReport = report;
     state.verification = null;
     if (!passed) {
       // 판정 검사를 실행한 보고만 센다. 승인을 기다리느라 판정 검사를 건너뛴 보고와,
@@ -441,6 +448,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       continue;
     }
     state.reportsWithoutVerdict = 0;
+    state.passedReports.push(report);
     // 승인은 다음 단계로 이어진다. 개발 단계와 검증 단계도 승인받은 문서인지 확인한다.
     state.approvalRequest = null;
     const index = state.stages.findIndex((item) => item.id === stage);

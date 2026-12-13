@@ -7,6 +7,7 @@ export const BUILTIN_CHECKS = [
   "spec-format",
   "approval",
   "criteria-tests",
+  "feature-map",
 ] as const;
 
 export type BuiltinCheck = (typeof BUILTIN_CHECKS)[number];

@@ -26,6 +26,7 @@ B58 엔진이 정한 순서로 작업을 한다. 단계가 끝났는지는 엔�
    - (라) 사용자가 확인할 것(`userChecks`). 기준마다 무엇을 하면 무엇이 보여야 하는지 쓴다
    - (마) 근거가 약한 값(`weakDecisions`)
    - (바) 범위 밖 변경(`outOfScope`)
+   - (사) 만들거나 고친 기능 지도(`featureMaps`)와 `docs/features/_outside.md`에 새로 적은 파일(`outsideAdded`)
 
 사용자가 문서를 승인하면 그 턴에서 `b58 approve`를 실행하고 이어서 `b58 report`를 실행한다.
 

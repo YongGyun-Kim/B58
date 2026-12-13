@@ -233,8 +233,11 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
   });
 
   verifierStops(project, TIMER_VERDICT);
+  const verifiedStage = b58(project, "report");
   const verified = b58(project, "report");
 
+  expect(verifiedStage.code).toBe(0);
+  expect(verifiedStage.json.nextStage).toBe("12-features");
   expect(verified.code).toBe(0);
   expect(verified.json.nextStage).toBeNull();
   expect(verified.json.summary).toEqual({
@@ -264,6 +267,8 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
     ],
     changedFiles: null,
     changedBeforeStart: null,
+    featureMaps: null,
+    outsideAdded: null,
   });
   const done = b58(project, "next", "--work", WORK).json;
   expect(done.done).toBe(true);
@@ -342,23 +347,22 @@ test("실행 확인 기준이 없으면 검증 단계는 검증 에이전트 없
 
   const directive = b58(project, "next").json;
   const { code, json } = b58(project, "report");
+  const finished = b58(project, "report").json;
 
   expect(directive.verification.needed).toBe(false);
   expect(code).toBe(0);
-  expect(json.nextStage).toBeNull();
+  expect(json.nextStage).toBe("12-features");
   expect(checkOf(json, "verification")).toMatchObject({
     passed: true,
     skipped: true,
     reason:
       "판정 방법이 실행 확인인 기준이 없다. 검증 에이전트의 판정 없이 통과했다.",
   });
-  expect(json.summary.verified).toEqual([]);
-  expect(json.summary.skippedChecks.map((c: { id: string }) => c.id)).toEqual([
-    "lint",
-    "typecheck",
-    "test",
-    "verification",
-  ]);
+  expect(finished.nextStage).toBeNull();
+  expect(finished.summary.verified).toEqual([]);
+  expect(
+    finished.summary.skippedChecks.map((c: { id: string }) => c.id),
+  ).toEqual(["lint", "typecheck", "test", "verification"]);
   expect(types()).not.toContain("verification-recorded");
 });
 
@@ -403,6 +407,7 @@ test("package.json에 scripts.test가 있으면 잠금 파일의 패키지 관�
   );
   expect(checkOf(passed.json, "test").skipped).toBeUndefined();
 
+  expect(b58(project, "report").json.nextStage).toBe("12-features");
   const finished = b58(project, "report");
 
   expect(finished.json.nextStage).toBeNull();
@@ -1033,6 +1038,7 @@ test("summary의 changedFiles에서 이 작업의 문서를 뺀다", () => {
   write("app.txt", "고쳤다\n");
 
   expect(b58(project, "report").json.nextStage).toBe("11-verify");
+  expect(b58(project, "report").json.nextStage).toBe("12-features");
   const done = b58(project, "report");
 
   expect(done.json.nextStage).toBeNull();
@@ -1095,6 +1101,7 @@ test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 �
     earlierProblems: [],
     changedFiles: ["added.ts", "app.txt", "커밋한 파일.txt"],
     changedBeforeStart: [],
+    features: { maps: [], omitted: 0 },
     documents: ["docs/work/add-timer/requirements.md"],
   });
   expect(types()).toHaveLength(before);

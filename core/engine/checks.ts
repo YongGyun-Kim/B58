@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CheckDefinition, CommandCheck } from "./definitions.ts";
 import { addedLines } from "./git.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
+import type { FeatureMapRun } from "./features.ts";
 import {
   RECORD_DIR,
   type DocumentRef,
@@ -150,7 +151,8 @@ export type CheckRun =
   | VerificationRun
   | SpecFormatRun
   | ApprovalRun
-  | CriteriaTestsRun;
+  | CriteriaTestsRun
+  | FeatureMapRun;
 
 export type CommandPlan =
   | { id: string; title: string; command: string[] }
@@ -495,9 +497,16 @@ export function checkApproval(
   };
 }
 
+// 테스트 파일은 경로에 test, tests, __tests__, e2e 폴더가 있거나 이름에 .test. 나 .spec.가 들어간 파일이다. path는 root에서 본 상대 경로다.
+export function isTestFile(path: string): boolean {
+  const parts = path.split("/");
+  const name = parts.pop() ?? "";
+  return parts.some((part) => TEST_DIRS.has(part)) || TEST_FILE_NAME.test(name);
+}
+
 export function listTestFiles(root: string): string[] {
   const found: string[] = [];
-  const walk = (dir: string, inTestDir: boolean): void => {
+  const walk = (dir: string): void => {
     let entries;
     try {
       entries = readdirSync(join(root, dir), { withFileTypes: true });
@@ -507,18 +516,13 @@ export function listTestFiles(root: string): string[] {
     for (const entry of entries) {
       const path = dir === "" ? entry.name : `${dir}/${entry.name}`;
       if (entry.isDirectory()) {
-        if (!SKIPPED_DIRS.has(entry.name)) {
-          walk(path, inTestDir || TEST_DIRS.has(entry.name));
-        }
-      } else if (
-        entry.isFile() &&
-        (inTestDir || TEST_FILE_NAME.test(entry.name))
-      ) {
+        if (!SKIPPED_DIRS.has(entry.name)) walk(path);
+      } else if (entry.isFile() && isTestFile(path)) {
         found.push(path);
       }
     }
   };
-  walk("", false);
+  walk("");
   return found.sort();
 }
 
@@ -672,6 +676,15 @@ export function summarizeOutput(run: CheckRun): unknown {
   if ("builtin" in run && run.builtin === "criteria-tests") {
     const { reason, next, problems } = run;
     return { reason, next, problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT) };
+  }
+  if ("builtin" in run && run.builtin === "feature-map") {
+    const { reason, next, problems } = run;
+    return {
+      reason,
+      next,
+      problemCount: problems.length,
+      problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT),
+    };
   }
   if ("builtin" in run) {
     const { needed, verdict, reason, next, source } = run;

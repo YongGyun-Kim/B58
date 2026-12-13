@@ -1308,6 +1308,13 @@ export function checkSpec(root: string, work: string): SpecResult {
   return { documents, problems, notChecked: NOT_CHECKED };
 }
 
+// 앞 작업의 기준을 읽는다. summarizeSpec과 달리 지금의 형식 검사를 통과하지 않는 문서에서도 읽는다.
+// 용어집이나 형식 규칙이 바뀌어도 앞 작업이 확인한 기준은 그대로이기 때문이다. 요구사항 문서가 없으면 null이다.
+export function readCriteria(root: string, work: string): Criterion[] | null {
+  if (!existsSync(join(root, documentPaths(work).requirements))) return null;
+  return inspect(root, work).criteria;
+}
+
 export function summarizeSpec(root: string, work: string): SpecSummary | null {
   const { problems, requirements, criteria, stories } = inspect(root, work);
   if (
