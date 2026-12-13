@@ -1024,11 +1024,39 @@ test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 �
     ],
     tests: [],
     userChecks: ["FR3"],
+    outOfScope: ["휴식 타이머"],
+    assumptions: [],
     changedFiles: ["added.ts", "app.txt", "커밋한 파일.txt"],
     changedBeforeStart: [],
     documents: ["docs/work/add-timer/requirements.md"],
   });
   expect(types()).toHaveLength(before);
+});
+
+test("brief는 승인한 문서의 범위 밖과 가정을 준다", () => {
+  b58(project, "start", WORK, "--title", "타이머");
+  writeSpec(
+    project,
+    WORK,
+    TIMER.replace(
+      "- 휴식 타이머",
+      "- 휴식 타이머\n- 여러 탭의 할 일 합치기",
+    ).replace(
+      "## 가정\n\n없음",
+      "## 가정\n\n- A1. 사용자는 터미널을 하나만 연다. 이유: 타이머를 한 곳에서 본다.",
+    ),
+    null,
+  );
+
+  const { json } = b58(project, "brief", "--work", WORK);
+
+  expect(json.outOfScope).toEqual(["휴식 타이머", "여러 탭의 할 일 합치기"]);
+  expect(json.assumptions).toEqual([
+    {
+      id: "A1",
+      text: "사용자는 터미널을 하나만 연다. 이유: 타이머를 한 곳에서 본다.",
+    },
+  ]);
 });
 
 test("시작 전부터 바뀌어 있던 파일은 changedFiles에서 빼고 changedBeforeStart에 준다", () => {

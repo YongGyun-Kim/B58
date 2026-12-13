@@ -669,6 +669,9 @@ export function brief(root: string, work: string | undefined) {
       })),
     tests: idsWith(spec.criteria, AUTOMATED_TEST),
     userChecks: idsWith(spec.criteria, USER_CHECK),
+    // 사용자가 만들지 않기로 한 것과 가정이다. 검증 에이전트가 이것 때문에 생기는 문제를 판정에 넣지 않게 한다.
+    outOfScope: spec.outOfScope,
+    assumptions: spec.assumptions.map(({ id, text }) => ({ id, text })),
     ...changedFilesOf(root, state),
     documents: hashDocuments(root, state.id).map((document) => document.path),
   };

@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { builtinCheckIds } from "./definitions.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 import { isSpecSnapshot, type SpecSnapshot } from "./snapshot.ts";
 
@@ -390,6 +391,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     requests: [],
     approval: null,
   };
+  const verificationChecks = builtinCheckIds("verification");
   for (const event of events.slice(1)) {
     if (event.type === "work-started" || event.stage !== state.current) {
       throw corrupt(file, `${event.seq}번째 사건이 현재 단계와 맞지 않는다.`);
@@ -418,8 +420,15 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     state.lastReport = { at, stage, passed, checks, verification };
     state.verification = null;
     if (!passed) {
-      state.reportsWithoutVerdict =
-        verdict === "incomplete" ? state.reportsWithoutVerdict + 1 : 0;
+      // 판정 검사를 실행한 보고만 센다. 승인을 기다리느라 판정 검사를 건너뛴 보고와,
+      // 판정 검사가 없는 단계의 보고는 검증 에이전트가 판정할 기회가 아니었다.
+      const judged = checks.some(
+        (check) => verificationChecks.has(check.id) && check.skipped !== true,
+      );
+      if (judged) {
+        state.reportsWithoutVerdict =
+          verdict === "incomplete" ? state.reportsWithoutVerdict + 1 : 0;
+      }
       continue;
     }
     state.reportsWithoutVerdict = 0;

@@ -455,9 +455,80 @@ test("판정 없이 실패한 보고가 연속 두 번이면 사용자에게 보
   expect(first?.reason).toContain("턴 상한에 닿아 판정 없이 멈췄다");
   expect(first?.next).toContain("한 번만 넘기고");
   expect(first?.next).toContain("이어서 시키지 않는다");
-  expect(second?.next).toContain("연속 2번이다");
+  expect(second?.next).toBe(
+    "판정 없이 실패한 보고가 연속 2번이다. 검증 에이전트에게 넘겼는데도 판정이 없었으면 다시 넘기지 않고 사용자에게 보고하고 멈춘다. 아직 넘기지 않았으면 새 검증 에이전트(b58-verifier)에게 넘긴다.",
+  );
   expect(afterVerdict?.verdict).toBe("issues");
   expect(third?.next).toContain("한 번만 넘기고");
+});
+
+test("승인이 실패해서 판정 검사를 건너뛴 보고는 판정 없는 보고로 세지 않는다", () => {
+  reachVerify();
+  verifierStops(
+    project,
+    `판정: 문제 있음\n\n기준\n${CHECKED}\n\n문제\n- 탭 두 개로 열면 할 일이 지워진다`,
+  );
+  const issues = checkOf(b58(project, "report").json, "verification").output;
+  const docs = join(project, "docs", "work", "add-login", "requirements.md");
+  writeFileSync(
+    docs,
+    REQUIREMENTS.replace(
+      "## 결정\n\n없음",
+      [
+        "## 결정",
+        "",
+        "- D7. 탭 두 개로 열면 나중에 저장한 탭의 할 일을 앞의 것과 합친다.",
+        "  - 이유: 한 탭이 다른 탭의 할 일을 지우지 않는다.",
+        "  - 근거: 시작값",
+        "  - 버린 선택지: 나중 탭이 덮어쓴다. 할 일이 지워진다.",
+      ].join("\n"),
+    ),
+  );
+  const changed = b58(project, "report");
+  writeFileSync(docs, REQUIREMENTS);
+
+  const reverted = checkOf(b58(project, "report").json, "verification").output;
+
+  expect(issues?.verdict).toBe("issues");
+  expect(changed.json.waitingFor).toBe("approval");
+  expect(
+    changed.json.checks.map((check: { id: string }) => check.id),
+  ).not.toContain("verification");
+  expect(reverted?.verdict).toBeNull();
+  expect(reverted?.next).toContain("한 번만 넘기고");
+  expect(reverted?.next).not.toContain("연속");
+});
+
+test("문제 있음 판정의 안내는 요구사항을 바꿔야 하는 문제를 사용자에게 한 번만 묻게 한다", () => {
+  reachVerify();
+  verifierStops(
+    project,
+    `판정: 문제 있음\n\n기준\n${CHECKED}\n\n문제\n- 탭 두 개로 열면 할 일이 지워진다`,
+  );
+
+  const next = checkOf(b58(project, "report").json, "verification").output
+    ?.next;
+
+  expect(next).toContain(
+    "승인받은 요구사항 안에서 고칠 수 있는 문제는 고친 뒤",
+  );
+  expect(next).toContain("새 검증 에이전트(b58-verifier)에게 넘기고");
+  expect(next).toContain(
+    "요구사항을 더하거나 바꿔야 하는 문제는 코드를 고치기 전에 사용자에게 한 번 묻는다",
+  );
+  expect(next).toContain("다시 묻지 않고");
+});
+
+test("검증 단계가 아닌 단계의 실패한 보고는 판정 없는 보고로 세지 않는다", () => {
+  startWork();
+  writeFileSync(join(project, "lint-fails"), "");
+  b58(project, "report");
+  b58(project, "report");
+
+  const [work] = b58(project, "status").json.works;
+
+  expect(work.current).toBe("10-develop");
+  expect(work.reportsWithoutVerdict).toBe(0);
 });
 
 test("실패한 보고 뒤에는 그 앞의 판정을 쓰지 않는다", () => {
@@ -654,6 +725,68 @@ test("범위 밖 변경 제목 아래의 목록을 읽는다", () => {
     "src/__tests__/a.ts를 지웠다",
     "package.json의 버전을 올렸다",
   ]);
+});
+
+// 검증 에이전트 정의의 "마지막 답의 형식"과 같은 순서다. "참고"는 판정에 넣지 않는다.
+const WITH_NOTES = [
+  "판정: 통과",
+  "작업: add-login",
+  "",
+  "기준",
+  CHECKED,
+  "",
+  "문제",
+  "- 없음",
+  "",
+  "범위 밖 변경",
+  "- 없음",
+  "",
+  "참고",
+  "- 탭 두 개로 열면 한 탭이 할 일을 덮어쓴다. 범위 밖에 적힌 것이다",
+  "- 변경 전부터 로그인 화면의 글자가 잘린다",
+].join("\n");
+
+test("참고 구역은 판정, 기준, 범위 밖 변경을 바꾸지 않는다", () => {
+  const parsed = parseVerdict(WITH_NOTES, ["AC1.1.2"]);
+  const withOutOfScope = parseVerdict(
+    WITH_NOTES.replace(
+      "범위 밖 변경\n- 없음",
+      "범위 밖 변경\n- package.json의 버전을 올렸다",
+    ),
+    ["AC1.1.2"],
+  );
+
+  expect(parsed).toEqual({
+    verdict: "pass",
+    work: "add-login",
+    criteria: [
+      {
+        id: "AC1.1.2",
+        result: "pass",
+        note: "틀린 비밀번호로 로그인을 요청하고 세션이 없는 것을 봤다",
+      },
+    ],
+    missing: [],
+    duplicated: [],
+    outOfScope: [],
+  });
+  expect(withOutOfScope.outOfScope).toEqual(["package.json의 버전을 올렸다"]);
+});
+
+test("참고 구역이 있는 통과 판정으로 검증 단계를 마친다", () => {
+  reachVerify();
+  verifierStops(project, WITH_NOTES);
+
+  const { code, json } = b58(project, "report");
+
+  expect(code).toBe(0);
+  expect(checkOf(json, "verification").passed).toBe(true);
+  expect(json.passed).toBe(true);
+  expect(events().at(-2)).toMatchObject({
+    type: "verification-recorded",
+    verdict: "pass",
+    outOfScope: [],
+  });
 });
 
 test("b58 brief를 엔진 명령으로 읽는다", () => {
