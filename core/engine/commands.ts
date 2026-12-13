@@ -62,7 +62,8 @@ type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
 // approved는 사용자가 승인한 문서, requested는 앞에서 승인을 요청한 문서와 비교했다는 뜻이다.
 type ChangeBase = "approved" | "requested";
 
-type Review = Omit<SpecSummary, "criteria"> & {
+// 용어, 스토리, 블록은 바뀐 것을 계산할 때만 쓴다. review에는 넣지 않는다.
+type Review = Omit<SpecSummary, "criteria" | "terms" | "stories" | "blocks"> & {
   userChecks: { id: string; then: string[] }[];
   documents: string[];
   changes: (SpecChanges & { base: ChangeBase; documents: string[] }) | null;
@@ -245,15 +246,18 @@ function describeChanges(
     ...before.map((document) => document.path),
     ...documents.map((document) => document.path),
   ]);
+  const differing = [...paths].filter(
+    (path) =>
+      before.find((document) => document.path === path)?.sha256 !==
+      documents.find((document) => document.path === path)?.sha256,
+  );
+  const changes = compareSnapshots(compared.snapshot, snapshotSpec(summary));
   return {
     changes: {
       base: compared.base,
-      ...compareSnapshots(compared.snapshot, snapshotSpec(summary)),
-      documents: [...paths].filter(
-        (path) =>
-          before.find((document) => document.path === path)?.sha256 !==
-          documents.find((document) => document.path === path)?.sha256,
-      ),
+      ...changes,
+      unlisted: changes.unlisted && differing.length > 0,
+      documents: differing,
     },
     changesReason: null,
   };
@@ -263,7 +267,7 @@ function describeReview(root: string, state: WorkState): Review | null {
   const summary = summarizeSpec(root, state.id);
   if (summary === null) return null;
   const documents = hashDocuments(root, state.id);
-  const { criteria, ...rest } = summary;
+  const { criteria, terms, stories, blocks, ...rest } = summary;
   return {
     ...rest,
     userChecks: criteria
@@ -378,6 +382,12 @@ export function start(
   return next(root, work);
 }
 
+// 이 작업에서 바뀐 파일이다. 시작 전부터 바뀌어 있던 파일도 이 작업이 더 바꿨는지 알 수 없으므로 넣는다.
+// git이 없거나 이전 기록이라 시작 커밋을 모르면 null이다.
+function workFiles(root: string, state: WorkState): string[] | null {
+  return state.base === null ? null : changesSince(root, state.base);
+}
+
 // 문서가 승인받은 것과 다르면 형식 검사만 실행하고 승인을 요청한다. 다른 검사는 승인을 받은 뒤에 실행한다.
 function runChecks(
   root: string,
@@ -403,7 +413,15 @@ function runChecks(
     } else if (check.builtin === "spec-format") {
       others.set(check.id, checkSpecFormat(root, state.id, check.id));
     } else if (check.builtin === "criteria-tests") {
-      others.set(check.id, checkCriteriaTests(root, check.id, facts.criteria));
+      others.set(
+        check.id,
+        checkCriteriaTests(
+          root,
+          check.id,
+          facts.criteria,
+          workFiles(root, state),
+        ),
+      );
     }
   }
   const ready = [...others.values()].every((run) => run.passed);

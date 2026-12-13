@@ -1,41 +1,62 @@
 import { isRecord, isStringArray } from "./errors.ts";
-import type { Decision, Requirement, SpecSummary } from "./spec.ts";
+import type {
+  Block,
+  Decision,
+  Requirement,
+  SpecSummary,
+  Story,
+} from "./spec.ts";
 
-// 승인할 때의 문서 내용이다. 다시 승인을 요청할 때 바뀐 것을 계산하는 데 쓴다.
+type CriterionEntry = {
+  id: string;
+  method: string;
+  given: string[];
+  when: string[];
+  then: string[];
+  requirements?: string[];
+};
+
+// 승인하거나 승인을 요청할 때의 문서 내용이다. 다시 승인을 요청할 때 바뀐 것을 계산하는 데 쓴다.
+// 0.9.x가 저장한 요약에는 terms, stories, blocks와 기준의 requirements가 없다.
 export type SpecSnapshot = {
   purpose: string;
   requirements: Requirement[];
   decisions: Decision[];
-  criteria: {
-    id: string;
-    method: string;
-    given: string[];
-    when: string[];
-    then: string[];
-  }[];
+  criteria: CriterionEntry[];
   outOfScope: string[];
   assumptions: { id: string; text: string }[];
   openItems: { id: string; text: string; excluded: string }[];
+  terms?: string[];
+  stories?: Story[];
+  blocks?: Block[];
 };
 
 const KINDS = [
   "requirements",
-  "decisions",
+  "blocks",
+  "stories",
   "criteria",
+  "decisions",
   "assumptions",
   "openItems",
 ] as const;
 
 type Kind = (typeof KINDS)[number];
 
-type Entry = SpecSnapshot[Kind][number];
+type Entry = NonNullable<SpecSnapshot[Kind]>[number];
+
+type Lines = { added: string[]; removed: string[] };
 
 export type SpecChanges = {
   purpose: { before: string; after: string } | null;
   added: { kind: Kind; id: string; after: Entry }[];
   changed: { kind: Kind; id: string; before: Entry; after: Entry }[];
   removed: { kind: Kind; id: string; before: Entry }[];
-  outOfScope: { added: string[]; removed: string[] };
+  outOfScope: Lines;
+  terms: Lines;
+  // true면 문서에 이 목록으로 드러나지 않은 변경이 있을 수 있다.
+  // 목록이 모두 비었는데 문서가 다르거나, 기준 문서의 요약이 이전 형식이라 비교하지 못한 칸이 있을 때다.
+  unlisted: boolean;
 };
 
 export function snapshotSpec(summary: SpecSummary): SpecSnapshot {
@@ -55,13 +76,16 @@ export function snapshotSpec(summary: SpecSummary): SpecSnapshot {
         rejected,
       }),
     ),
-    criteria: summary.criteria.map(({ id, method, given, when, then }) => ({
-      id,
-      method,
-      given,
-      when,
-      then,
-    })),
+    criteria: summary.criteria.map(
+      ({ id, method, given, when, then, requirements }) => ({
+        id,
+        method,
+        given,
+        when,
+        then,
+        requirements,
+      }),
+    ),
     outOfScope: summary.outOfScope,
     assumptions: summary.assumptions.map(({ id, text }) => ({ id, text })),
     openItems: summary.openItems.map(({ id, text, excluded }) => ({
@@ -69,6 +93,14 @@ export function snapshotSpec(summary: SpecSummary): SpecSnapshot {
       text,
       excluded,
     })),
+    terms: summary.terms,
+    stories: summary.stories.map(({ id, text, requirements, priority }) => ({
+      id,
+      text,
+      requirements,
+      priority,
+    })),
+    blocks: summary.blocks.map(({ id, fields }) => ({ id, fields })),
   };
 }
 
@@ -78,6 +110,10 @@ function hasStrings(value: unknown, keys: string[]): boolean {
 
 function listOf(value: unknown, guard: (item: unknown) => boolean): boolean {
   return Array.isArray(value) && value.every(guard);
+}
+
+function optional(value: unknown, guard: (value: unknown) => boolean) {
+  return value === undefined || guard(value);
 }
 
 export function isSpecSnapshot(value: unknown): value is SpecSnapshot {
@@ -101,21 +137,71 @@ export function isSpecSnapshot(value: unknown): value is SpecSnapshot {
         isRecord(item) &&
         isStringArray(item.given) &&
         isStringArray(item.when) &&
-        isStringArray(item.then),
+        isStringArray(item.then) &&
+        optional(item.requirements, isStringArray),
     ) &&
     isStringArray(value.outOfScope) &&
     listOf(value.assumptions, (item) => hasStrings(item, ["id", "text"])) &&
     listOf(value.openItems, (item) =>
       hasStrings(item, ["id", "text", "excluded"]),
+    ) &&
+    optional(value.terms, isStringArray) &&
+    optional(value.stories, (stories) =>
+      listOf(
+        stories,
+        (item) =>
+          hasStrings(item, ["id", "text", "priority"]) &&
+          isRecord(item) &&
+          isStringArray(item.requirements),
+      ),
+    ) &&
+    optional(value.blocks, (blocks) =>
+      listOf(
+        blocks,
+        (item) =>
+          hasStrings(item, ["id"]) &&
+          isRecord(item) &&
+          isRecord(item.fields) &&
+          Object.values(item.fields).every(
+            (field) => typeof field === "string",
+          ),
+      ),
     )
   );
 }
 
+// 객체의 열쇠를 정렬해서 비교한다. 블록의 칸 순서만 바뀐 것은 바뀐 것으로 보지 않는다.
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) =>
+    isRecord(inner)
+      ? Object.fromEntries(
+          Object.entries(inner).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : inner,
+  );
+}
+
+function compareLines(before: string[], after: string[]): Lines {
+  return {
+    added: after.filter((line) => !before.includes(line)),
+    removed: before.filter((line) => !after.includes(line)),
+  };
+}
+
+function withoutRequirements(entry: Entry): Entry {
+  const { requirements: _, ...rest } = entry as CriterionEntry;
+  return rest;
+}
+
 // ID가 같으면 같은 항목으로 본다. 항목의 칸이 하나라도 다르면 바뀐 것이다.
+// 기준 문서의 요약에 없는 종류는 비교하지 않는다. 모두 "더한 것"으로 나오지 않게 하고 unlisted를 참으로 한다.
 export function compareSnapshots(
   before: SpecSnapshot,
   after: SpecSnapshot,
 ): SpecChanges {
+  let partial = false;
   const changes: SpecChanges = {
     purpose:
       before.purpose === after.purpose
@@ -124,29 +210,43 @@ export function compareSnapshots(
     added: [],
     changed: [],
     removed: [],
-    outOfScope: {
-      added: after.outOfScope.filter(
-        (line) => !before.outOfScope.includes(line),
-      ),
-      removed: before.outOfScope.filter(
-        (line) => !after.outOfScope.includes(line),
-      ),
-    },
+    outOfScope: compareLines(before.outOfScope, after.outOfScope),
+    terms: { added: [], removed: [] },
+    unlisted: false,
   };
+  if (before.terms === undefined) {
+    partial = true;
+  } else {
+    changes.terms = compareLines(before.terms, after.terms ?? []);
+  }
   for (const kind of KINDS) {
-    const old: Entry[] = before[kind];
-    const now: Entry[] = after[kind];
+    const earlier: Entry[] | undefined = before[kind];
+    if (earlier === undefined) {
+      partial = true;
+      continue;
+    }
+    let old: Entry[] = earlier;
+    let now: Entry[] = after[kind] ?? [];
+    // 0.9.x의 기준에는 가리키는 요구사항이 없다. 그 칸을 빼고 비교한다.
+    if (
+      kind === "criteria" &&
+      old.some((entry) => !("requirements" in entry))
+    ) {
+      partial = true;
+      old = old.map(withoutRequirements);
+      now = now.map(withoutRequirements);
+    }
     const previous = new Map(old.map((entry) => [entry.id, entry]));
     const current = new Set(now.map((entry) => entry.id));
     for (const entry of now) {
-      const earlier = previous.get(entry.id);
-      if (earlier === undefined) {
+      const found = previous.get(entry.id);
+      if (found === undefined) {
         changes.added.push({ kind, id: entry.id, after: entry });
-      } else if (JSON.stringify(earlier) !== JSON.stringify(entry)) {
+      } else if (canonical(found) !== canonical(entry)) {
         changes.changed.push({
           kind,
           id: entry.id,
-          before: earlier,
+          before: found,
           after: entry,
         });
       }
@@ -157,5 +257,14 @@ export function compareSnapshots(
       }
     }
   }
+  const listed =
+    changes.purpose !== null ||
+    changes.added.length > 0 ||
+    changes.changed.length > 0 ||
+    changes.removed.length > 0 ||
+    [changes.outOfScope, changes.terms].some(
+      (lines) => lines.added.length > 0 || lines.removed.length > 0,
+    );
+  changes.unlisted = partial || !listed;
   return changes;
 }

@@ -26,10 +26,11 @@ export const TEST_CHECK = "test";
 
 const VERDICTLESS_REPORT_LIMIT = 2;
 const PROBLEM_SUMMARY_LIMIT = 20;
-const ASK_FOR_APPROVAL =
-  '출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
-const ASK_FOR_REAPPROVAL =
-  '출력의 review.changes에 있는, 승인한 문서에서 바뀐 것을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. changes가 null이면 review의 문서 전체 요약을 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.';
+// 요약으로 비교하지 못한 변경이 있을 때의 안내다. 에이전트가 "그대로"라고 말하지 않게 한다.
+const UNLISTED_GUIDE =
+  "changes.unlisted가 true면 목록에 없는 변경이 있을 수 있다. 그대로라고 쓰지 않고 changes.documents의 문서를 읽어 바뀐 부분을 직접 찾아 보여 준다.";
+const ASK_FOR_APPROVAL = `출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. ${UNLISTED_GUIDE} 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
+const ASK_FOR_REAPPROVAL = `출력의 review.changes에 있는, 승인한 문서에서 바뀐 것을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. ${UNLISTED_GUIDE} changes가 null이면 review의 문서 전체 요약을 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
 const MISSING_TEST_COMMAND = `${AUTOMATED_TEST}로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.`;
 const LOCK_FILES: { file: string; manager: string }[] = [
   { file: "bun.lock", manager: "bun" },
@@ -131,7 +132,10 @@ export type CriteriaTestsRun = {
   timedOut: false;
   error: null;
   criteria: string[];
+  // 기준마다 ID를 쓴 테스트 파일이다. 이 작업에서 바뀐 파일을 알면 그 파일만 센다.
   found: Record<string, string[]>;
+  // found가 빈 기준 가운데, 이 작업에서 바뀌지 않은 테스트 파일에 ID가 있는 것이다.
+  outside: Record<string, string[]>;
   missing: string[];
   problems: string[];
   testFiles: number;
@@ -537,10 +541,13 @@ function objectParticle(id: string): string {
   return /[2459]$/.test(id) ? "를" : "을";
 }
 
+// changed는 이 작업에서 바뀐 파일이다. ID는 문서 안에서만 고유해서 다른 작업의 테스트 이름과 겹친다.
+// 그래서 바뀐 파일의 테스트만 센다. changed가 null이면 알 수 없으므로 모든 테스트 파일에서 찾는다.
 export function checkCriteriaTests(
   root: string,
   id: string,
   criteria: Criterion[],
+  changed: string[] | null,
 ): CriteriaTestsRun {
   const automated = criteria
     .filter((criterion) => criterion.method === AUTOMATED_TEST)
@@ -558,6 +565,7 @@ export function checkCriteriaTests(
       ...base,
       passed: true,
       found: {},
+      outside: {},
       missing: [],
       problems: [],
       testFiles: 0,
@@ -565,37 +573,60 @@ export function checkCriteriaTests(
       next: "",
     };
   }
-  const files = listTestFiles(root).map((path) => ({
+  const scope = changed === null ? null : new Set(changed);
+  const all = listTestFiles(root).map((path) => ({
     path,
     text: readTestFile(root, path),
   }));
-  const found: Record<string, string[]> = {};
-  for (const criterion of automated) {
+  const files = all.filter((file) => scope === null || scope.has(file.path));
+  const others = all.filter((file) => scope !== null && !scope.has(file.path));
+  const containing = (
+    list: { path: string; text: string }[],
+    criterion: string,
+  ): string[] => {
     const pattern = idPattern(criterion);
-    found[criterion] = files
+    return list
       .filter((file) => pattern.test(file.text))
       .map((file) => file.path);
+  };
+  const found: Record<string, string[]> = {};
+  for (const criterion of automated) {
+    found[criterion] = containing(files, criterion);
   }
   const missing = automated.filter(
     (criterion) => found[criterion]?.length === 0,
   );
+  const outside: Record<string, string[]> = {};
+  for (const criterion of missing) {
+    const paths = containing(others, criterion);
+    if (paths.length > 0) outside[criterion] = paths;
+  }
   const passed = missing.length === 0;
+  const where = scope === null ? "테스트 파일" : "이 작업에서 바뀐 테스트 파일";
+  const note =
+    scope === null
+      ? " 이 작업에서 바뀐 파일을 알 수 없어서 모든 테스트 파일에서 찾았다."
+      : "";
   return {
     ...base,
     passed,
     found,
+    outside,
     missing,
-    problems: missing.map(
-      (criterion) =>
-        `${criterion}${objectParticle(criterion)} 이름에 쓴 테스트가 없다.`,
-    ),
+    problems: missing.map((criterion) => {
+      const head = `${criterion}${objectParticle(criterion)} 이름에 쓴 테스트가`;
+      const paths = outside[criterion];
+      return paths === undefined
+        ? `${head} 없다.`
+        : `${head} 이 작업에서 바뀐 파일에 없다. ${paths.join(", ")}의 테스트는 다른 작업의 테스트로 보인다. 이 작업에서 테스트를 쓰거나 고친다.`;
+    }),
     testFiles: files.length,
     reason: passed
-      ? `${AUTOMATED_TEST} 기준 ${automated.length}개가 모두 테스트 파일에 있다.`
-      : `${AUTOMATED_TEST} 기준 ${missing.length}개를 이름에 쓴 테스트가 없다.`,
+      ? `${AUTOMATED_TEST} 기준 ${automated.length}개가 모두 ${where}에 있다.${note}`
+      : `${AUTOMATED_TEST} 기준 ${missing.length}개를 이름에 쓴 테스트가 ${where}에 없다.${note}`,
     next: passed
       ? ""
-      : "problems의 기준마다 그 ID를 이름에 쓴 테스트를 만든다. 테스트 파일은 경로에 test, tests, __tests__, e2e 폴더가 있거나 이름에 .test. 나 .spec.가 들어간 파일이다.",
+      : `problems의 기준마다 그 ID를 이름에 쓴 테스트를 만든다. 테스트 파일은 경로에 test, tests, __tests__, e2e 폴더가 있거나 이름에 .test. 나 .spec.가 들어간 파일이다.${scope === null ? "" : " 이 작업에서 더하거나 고친 파일만 센다."}`,
   };
 }
 

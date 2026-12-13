@@ -82,7 +82,7 @@ test("요구사항 단계가 끝나면 개발 단계의 지시문을 준다", ()
     },
     {
       id: "criteria-tests",
-      title: "기준과 테스트의 연결",
+      title: "기준과 이 작업에서 바뀐 테스트의 연결",
       builtin: "criteria-tests",
     },
   ]);

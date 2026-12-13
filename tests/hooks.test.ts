@@ -661,3 +661,51 @@ test("b58 brief를 엔진 명령으로 읽는다", () => {
     { name: "brief", work: "report" },
   ]);
 });
+
+test("작업 줄 끝의 마침표와 백틱은 작업 ID로 읽지 않는다", () => {
+  for (const line of [
+    "작업: add-login.",
+    "작업: `add-login`.",
+    "**작업**: add-login 。",
+  ]) {
+    expect([line, parseVerdict(`판정: 통과\n${line}`).work]).toEqual([
+      line,
+      "add-login",
+    ]);
+  }
+});
+
+test("한글 경로의 유니코드 정규화가 달라도 기록 폴더와 프로젝트를 지킨다", () => {
+  const parent = mkdtempSync(join(tmpdir(), "b58-norm-"));
+  const root = join(parent, "프로젝트".normalize("NFC"));
+  try {
+    mkdirSync(join(root, ".b58"), { recursive: true });
+    const decomposed = root.normalize("NFD");
+    expect(decomposed).not.toBe(root);
+    const write = (path: string, extra: object = {}) =>
+      hook(root, "pre-tool-use", {
+        session_id: SESSION,
+        tool_name: "Write",
+        tool_input: { file_path: path },
+        ...extra,
+      });
+
+    const record = write(join(decomposed, ".b58", "config.json"));
+    const verifier = write(join(decomposed, "check.mjs"), VERIFIER);
+    const reversed = hook(root, "pre-tool-use", {
+      session_id: SESSION,
+      cwd: decomposed,
+      tool_name: "Write",
+      tool_input: { file_path: join(root, ".b58", "config.json") },
+    });
+
+    expect(record.code).toBe(2);
+    expect(record.stderr).toContain("엔진만 쓴다");
+    expect(verifier.code).toBe(2);
+    expect(verifier.stderr).toContain("검증 에이전트는");
+    // 정규화가 다른 cwd는 macOS의 파일 시스템에서만 같은 폴더다. Linux에서는 없는 폴더라서 지킬 프로젝트를 찾지 못한다.
+    if (process.platform === "darwin") expect(reversed.code).toBe(2);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
