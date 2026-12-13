@@ -49,6 +49,11 @@ export const HARNESS_DIR = EMBEDDED_IN_EXECUTABLE
   ? join(import.meta.dir, "harness")
   : join(dirname(CORE_DIR), "harness");
 
+// 가드레일 킷의 검증 CLI다. 릴리스 빌드는 폴더의 이름만 남기고 실행 파일에 넣는다.
+export const AGENT_APP_DIR = EMBEDDED_IN_EXECUTABLE
+  ? join(import.meta.dir, "agent-app")
+  : join(CORE_DIR, "guardrails", "tools", "agent-app");
+
 function invalid(file: string, problem: string): EngineError {
   return new EngineError(
     "definition-invalid",

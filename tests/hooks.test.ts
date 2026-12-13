@@ -169,6 +169,24 @@ test("검증 에이전트가 프로젝트 밖에 쓰는 임시 파일은 통과�
   expect(relativePath.code).toBe(0);
 });
 
+test("검증 에이전트가 검증 CLI로 화면을 조작하는 셸 명령은 통과시킨다", () => {
+  const commands = [
+    "npm run app -- launch && npm run app -- doctor",
+    `npm run app -- click 'role=button[name="추가"]'`,
+    "APP_URL=http://localhost:5174 npm run app -- open /",
+    "npm run app -- screenshot",
+    "npm run app -- stop",
+  ];
+
+  for (const command of commands) {
+    expect(bash(command, VERIFIER)).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
+  }
+});
+
 test("메인 세션과 다른 하위 에이전트는 기록 폴더만 빼고 프로젝트에 쓴다", () => {
   const other = { agent_id: "agent-explore", agent_type: "Explore" };
 

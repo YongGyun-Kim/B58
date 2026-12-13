@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { APP_SCRIPT } from "../core/engine/app-cli.ts";
 import { checkCriteriaTests, planCommand } from "../core/engine/checks.ts";
 import { loadChecks, type CommandCheck } from "../core/engine/definitions.ts";
 import type { Criterion } from "../core/engine/spec.ts";
@@ -230,6 +231,13 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
   expect(b58(project, "next").json.verification).toEqual({
     needed: true,
     recorded: null,
+    appCli: {
+      web: false,
+      reason: "package.json이 없다.",
+      script: null,
+      playwright: false,
+      next: "웹 프로젝트가 아니어서 검증 CLI를 쓰지 않는다.",
+    },
   });
 
   verifierStops(project, TIMER_VERDICT);
@@ -364,6 +372,41 @@ test("실행 확인 기준이 없으면 검증 단계는 검증 에이전트 없
     finished.summary.skippedChecks.map((c: { id: string }) => c.id),
   ).toEqual(["lint", "typecheck", "test", "verification"]);
   expect(types()).not.toContain("verification-recorded");
+});
+
+test("검증 단계의 next는 웹 프로젝트의 검증 CLI가 준비됐는지 알려 준다", () => {
+  approveTimer();
+  const web = { dependencies: { react: "^19.0.0" } };
+  write("package.json", `${JSON.stringify(web, null, 2)}\n`);
+  b58(project, "report");
+  const appCli = () => b58(project, "next").json.verification.appCli;
+
+  expect(appCli()).toEqual({
+    web: true,
+    reason: null,
+    script: null,
+    playwright: false,
+    next: "b58 init을 실행해서 검증 CLI를 설치한다.",
+  });
+
+  b58(project, "init");
+
+  expect(appCli()).toMatchObject({
+    script: APP_SCRIPT,
+    playwright: false,
+    next: "npm i -D playwright로 playwright를 설치한 뒤 npm run app -- doctor를 실행한다.",
+  });
+
+  const installed = JSON.parse(
+    readFileSync(join(project, "package.json"), "utf8"),
+  );
+  installed.devDependencies = { playwright: "^1.65.0" };
+  write("package.json", JSON.stringify(installed));
+
+  expect(appCli()).toMatchObject({
+    playwright: true,
+    next: "npm run app -- doctor를 실행한다.",
+  });
 });
 
 test("실행 확인 기준이 없어도 검증 에이전트가 찾은 문제는 통과시키지 않는다", () => {

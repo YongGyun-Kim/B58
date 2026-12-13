@@ -1,3 +1,4 @@
+import { describeAppCli } from "./app-cli.ts";
 import {
   approvalStatus,
   checkApproval,
@@ -363,6 +364,7 @@ export function next(root: string, work: string | undefined) {
           verification: {
             needed: facts.needed,
             recorded: state.verification,
+            appCli: describeAppCli(root),
           },
         }
       : {}),

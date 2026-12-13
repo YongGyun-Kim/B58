@@ -155,10 +155,14 @@ test(
 );
 
 test(
-  "설치한 실행 파일의 init은 안에 담긴 연결부 파일을 쓴다",
+  "설치한 실행 파일의 init은 안에 담긴 연결부 파일과 검증 CLI를 쓴다",
   async () => {
     const { b58 } = await install("v1");
     const project = mkdtempSync(join(sandbox, "project-"));
+    writeFileSync(
+      join(project, "package.json"),
+      JSON.stringify({ dependencies: { react: "^19.0.0" } }),
+    );
 
     const result = await run([b58, "init"], project);
 
@@ -168,6 +172,12 @@ test(
       expect(readFileSync(join(project, ".claude", path), "utf8")).toBe(
         readFileSync(join(source, path), "utf8"),
       );
+    }
+    const appSource = join(ROOT, "core", "guardrails", "tools", "agent-app");
+    for (const name of ["cli.mjs", "command-list.mjs"]) {
+      expect(
+        readFileSync(join(project, "tools", "agent-app", name), "utf8"),
+      ).toBe(readFileSync(join(appSource, name), "utf8"));
     }
     const settings = readFileSync(
       join(project, ".claude", "settings.json"),

@@ -8,6 +8,13 @@ import { COMMANDS } from "./command-list.mjs";
 
 const STATE_DIR = path.resolve(".agent-app");
 const SESSION_FILE = path.join(STATE_DIR, "session.json");
+const SYSTEM_BROWSERS = {
+  darwin: [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  ],
+  linux: ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
+};
 
 
 const HELP = `agent-app: 에이전트가 앱을 직접 실행하고 확인하는 CLI
@@ -27,6 +34,7 @@ ${Object.entries(COMMANDS)
 설정: agent-app.config.json 또는 환경 변수
   APP_URL (기본 http://localhost:5173), API_URL (기본 http://localhost:3000), AGENT_APP_PORT (기본 9333)
   AGENT_APP_CHROME: Playwright 브라우저 대신 쓸 Chrome/Chromium 실행 파일 경로
+  지정하지 않았고 Playwright의 Chromium도 없으면 시스템에 설치된 Chrome이나 Chromium을 흔한 경로에서 찾는다
 
 모든 출력은 JSON이다. 실패하면 "next" 필드에 다음에 할 일이 적혀 있다.
 일반적인 흐름: launch, open /경로, snapshot, click ..., screenshot`;
@@ -210,25 +218,46 @@ const locate = async (page, target, config) => {
   return locator;
 };
 
-const browserExecutable = async (config) => config.executablePath ?? (await loadPlaywright()).executablePath();
+const findOnPath = (name) =>
+  (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter(Boolean)
+    .map((dir) => path.join(dir, name))
+    .find((file) => existsSync(file));
+
+const systemBrowser = () =>
+  (SYSTEM_BROWSERS[process.platform] ?? [])
+    .map((name) => (path.isAbsolute(name) ? name : findOnPath(name)))
+    .find((file) => file && existsSync(file)) ?? null;
+
+const findBrowser = async (config) => {
+  if (config.executablePath) return { path: config.executablePath, source: "config" };
+  const bundled = (await loadPlaywright()).executablePath();
+  if (existsSync(bundled)) return { path: bundled, source: "playwright" };
+  const system = systemBrowser();
+  return system ? { path: system, source: "system" } : { path: bundled, source: "playwright" };
+};
+
+const MISSING_BROWSER_NEXT = "npx playwright install chromium 을 실행하거나, Chrome을 설치하거나, 설치된 Chrome 경로를 AGENT_APP_CHROME에 지정하라.";
 
 const commands = {
   async doctor(config) {
     const checks = [];
-    let executable = null;
+    let browser = null;
     try {
       await loadPlaywright();
-      executable = await browserExecutable(config);
+      browser = await findBrowser(config);
     } catch (error) {
       checks.push({ name: "playwright", ok: false, next: error.next });
     }
-    if (executable) {
-      const present = existsSync(executable);
+    if (browser) {
+      const present = existsSync(browser.path);
       checks.push({
         name: "chromium",
         ok: present,
-        path: executable,
-        ...(present ? {} : { next: "npx playwright install chromium 을 실행하거나, 설치된 Chrome 경로를 AGENT_APP_CHROME에 지정하라." }),
+        path: browser.path,
+        source: browser.source,
+        ...(present ? {} : { next: MISSING_BROWSER_NEXT }),
       });
     }
     const version = await cdpVersion(config.port);
@@ -243,9 +272,9 @@ const commands = {
   async launch(config, { flags }) {
     const existing = await cdpVersion(config.port);
     if (existing) return { ok: true, already: true, port: config.port, browser: existing.Browser };
-    const executable = await browserExecutable(config);
+    const { path: executable } = await findBrowser(config);
     if (!existsSync(executable)) {
-      throw new CliError(`Chromium 실행 파일이 없다: ${executable}`, "npx playwright install chromium 을 실행하거나, 설치된 Chrome 경로를 AGENT_APP_CHROME에 지정하라.");
+      throw new CliError(`Chromium 실행 파일이 없다: ${executable}`, MISSING_BROWSER_NEXT);
     }
     await mkdir(STATE_DIR, { recursive: true });
     const args = [
@@ -473,7 +502,7 @@ const commands = {
     };
   },
 
-  async stop(config) {
+  async stop() {
     const session = existsSync(SESSION_FILE) ? JSON.parse(await readFile(SESSION_FILE, "utf8")) : null;
     if (!session) return { ok: true, stopped: false, note: "launch로 띄운 기록이 없다." };
     try {
@@ -488,7 +517,7 @@ const commands = {
     const exists = existsSync(STATE_DIR);
     const plan = { stopBrowser: existsSync(SESSION_FILE), remove: exists ? path.relative(process.cwd(), STATE_DIR) : null };
     if (flags["dry-run"]) return { ok: true, dryRun: true, plan };
-    const stopped = await commands.stop(config);
+    const stopped = await commands.stop();
     if (exists) await rm(STATE_DIR, { recursive: true, force: true });
     return { ok: true, plan, stopped: stopped.stopped };
   },

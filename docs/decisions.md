@@ -742,6 +742,12 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 - 검증 에이전트가 프로젝트의 파일을 고친 일이 나온다.
 - 대화형 세션에서 프로젝트 밖의 `Write`가 권한 확인 창을 자주 띄운다. 이 결정을 할 때 대화형 세션은 시험하지 못했다.
 
+### 예외
+
+- 2026-12-14에 D29의 검증 CLI를 더하면서 예외를 하나 만들었다. 검증 CLI는 프로젝트의 `.agent-app/` 폴더에 브라우저 프로필, 스크린숏, 세션 기록을 쓴다. 검증 에이전트가 프로젝트 안에 파일을 만드는 것은 이 경우뿐이다.
+- 훅은 바꾸지 않았다. 검증 에이전트는 검증 CLI를 셸 명령(`npm run app -- <명령>`)으로 실행한다. `core/engine/hooks.ts`의 `preToolUse`는 셸 명령에서 `.b58`이 들어 있는지와 `b58` 명령만 본다. 검증 에이전트의 경로 검사는 파일 도구(`Edit`, `Write`, `MultiEdit`, `NotebookEdit`)에만 한다. 그래서 훅이 이 명령을 막지 않는다. `tests/hooks.test.ts`에 이 동작의 테스트를 더했다.
+- 검증 에이전트의 정의에는 `.agent-app/`만 예외라고 적었다. `screenshot`의 `--out`처럼 다른 경로에 쓰는 옵션은 쓰지 않게 했다.
+
 
 ## D23. 기준의 테스트가 이 작업의 것인지 확인하는 방법
 
@@ -985,6 +991,62 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 - 검증 에이전트가 앞 기준을 실행하느라 턴 상한에 닿아 판정 없이 멈춘 일이 나온다.
 - `omitted`로 빠진 기준이 깨진 채 발견되는 일이 나온다.
 - 앞 기준을 다시 실행해서 깨진 것을 잡은 일이 나오지 않는다. 이때는 비용만 드는지 본다.
+
+## D29. 검증 에이전트가 화면을 조작하는 방법
+
+- 정한 날: 2026-12-14
+- 상태: 임시. 사용자가 "킷의 검증 CLI를 제품 프로젝트에 설치한다"를 정했다. 설치하는 자리, 엔진이 패키지를 설치하지 않는 것, 시스템에 설치된 Chrome을 찾는 것은 에이전트가 고른 임시 결정이다.
+- 고른 것: `b58 init`이 웹 프로젝트에 가드레일 킷의 검증 CLI를 설치한다. 웹 프로젝트는 `package.json`의 `dependencies`나 `devDependencies`에 `react`나 `next`가 있는 프로젝트다. 검증 에이전트는 `npm run app -- doctor`가 통과하면 이 CLI로 화면을 조작한다.
+
+### 있었던 일
+
+- 시험 22번에서 검증 에이전트는 화면을 조작할 때마다 CDP 스크립트를 임시 폴더에 새로 썼다. 임시 폴더가 22개 생겼고, 매번 `cdp.mjs`를 다시 썼다. 이 내용은 시험을 진행한 에이전트의 보고에서 옮겼다. 시험의 기록을 직접 읽지는 않았다.
+- 프로젝트에 화면을 조작하는 명령이 없었다. 그래서 기능 지도의 "CLI로 조작"에도 테스트 명령과 개발 서버 명령만 적혔다.
+
+### 사용자가 정한 것
+
+- 킷의 검증 CLI(`core/guardrails/tools/agent-app/`)를 제품 프로젝트에 설치한다.
+
+### 에이전트가 정한 것
+
+| 정한 것 | 고른 쪽 | 버린 쪽 | 이유 |
+| --- | --- | --- | --- |
+| 설치하는 자리 | `tools/agent-app/`. `package.json`의 `scripts.app`에 `node tools/agent-app/cli.mjs`를 더한다 | 기록 폴더(`.b58/`) 아래에 둔다 | 킷의 README가 프로젝트에 넣는 방법으로 `tools/`를 복사하고 `scripts.app`을 옮기게 한다. 킷의 명령 형식(`npm run app -- <명령>`)과 기능 지도 검사(`tools/feature-map-check.mjs`)가 그대로 맞는다. `.b58`이 들어 있는 셸 명령은 훅이 거부한다 |
+| 패키지 설치 | 엔진은 설치하지 않는다. `init`과 `b58 next`의 출력에 설치 명령을 적는다. 검증 단계에서 메인 에이전트가 실행한다 | `init`이 `playwright`를 설치한다 | 설치에는 네트워크가 필요하고 사용자의 잠금 파일이 바뀐다. 설치 명령은 잠금 파일에 맞는 패키지 관리자로 쓴다 |
+| 브라우저 | 설정이 없고 Playwright의 Chromium도 없으면 시스템의 Chrome이나 Chromium을 흔한 경로에서 찾는다 | Chromium을 내려받게 하거나 `AGENT_APP_CHROME`을 요구한다(이전 동작) | 이 기기에 Chrome이 있으면 내려받지 않고 쓴다. 2026-12-14에 Vite 할 일 앱으로 실측했다 |
+| Next.js의 주소 | Next.js 프로젝트면 `agent-app.config.json`에 `appUrl: http://localhost:3000`을 쓴다. 파일이 있으면 그대로 둔다 | 기본 주소(`http://localhost:5173`)를 그대로 둔다 | 검증 CLI의 기본 주소는 Vite 개발 서버의 기본 포트(Vite 8.4.2의 `DEFAULT_DEV_PORT = 5173`)다. `next dev`의 기본 포트는 3000이다(Next.js 16.5.1의 `dist/bin/next`, `-p, --port`의 기본값) |
+| `scripts.app`이 이미 있을 때 | 바꾸지 않고 출력의 `appCli.next`에 적는다 | 덮어쓴다 | 사용자의 스크립트일 수 있다 |
+
+### 따라오는 비용
+
+- 제품 프로젝트에 Playwright 의존성(`devDependencies`와 잠금 파일)과 `tools/agent-app/`이 생긴다. `.gitignore`에 `.agent-app/`이 더해진다.
+- `init`을 다시 실행하면 `tools/agent-app/`의 파일이 엔진에 들어 있는 판으로 바뀐다. 사용자가 고친 내용은 사라진다.
+- 새 프로젝트는 `init`을 실행할 때 `package.json`이 없어서 설치되지 않는다. 검증 단계에서 메인 에이전트가 `init`을 다시 실행하고 `playwright`를 설치한다. 이 변경은 작업의 바뀐 파일(`changedFiles`)에 들어간다. 검증 에이전트의 정의가 이 변경을 범위 밖 변경으로 쓰지 않게 한다.
+- 제품의 lint가 `tools/agent-app/`을 검사한다. Vite 할 일 앱의 oxlint는 처음에 경고 1건(쓰지 않는 인자 `config`)을 냈다. 종료 코드는 0이었다. 킷의 `cli.mjs`에서 그 인자를 지웠다.
+- 시스템의 Chrome은 설치한 Playwright가 맞춘 판과 다를 수 있다.
+- 검증 에이전트가 프로젝트 안의 `.agent-app/`에 쓴다. D22의 예외다.
+
+### 실측한 것
+
+2026-12-14에 이 기기(macOS, Apple Silicon)에서 확인했다.
+
+- Vite 할 일 앱(React 19, Vite 8.4.2)을 복사한 폴더에서 이 브랜치로 빌드한 실행 파일의 `init`이 `tools/agent-app/`의 두 파일, `package.json`의 `scripts.app`, `.gitignore`의 `.agent-app/`을 썼다. 두 파일은 킷의 원본과 같았다.
+- `npm i -D playwright`로 1.66.0이 설치됐다. 이 판의 Chromium은 내려받지 않았다. `doctor`의 `chromium` 항목이 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`과 `source: "system"`을 보였다.
+- 개발 서버를 5173번 포트로 띄우고 `launch`, `doctor`, `open /`, `snapshot`, `fill`, `click`, `snapshot`, `screenshot`, `stop`을 실행했다. 모두 `ok: true`였다. 두 번째 `snapshot`에 추가한 할 일의 체크박스가 나왔다. 스크린숏은 `.agent-app/shots/`에 생겼고 `git status`에는 나오지 않았다. `stop` 뒤에 9333번 포트와 브라우저 프로세스가 남지 않았다.
+- Next.js 16.5.1 앱을 복사한 폴더에서 `init`이 `agent-app.config.json`을 썼다. 그 프로젝트의 `eslint`는 `tools/agent-app/`을 포함해서 통과했다. `tsconfig.json`의 `include`에 `.mjs`가 없어서 타입 검사는 이 파일을 읽지 않았다.
+
+### 확인하지 못한 것
+
+- Next.js의 개발 서버를 띄워서 검증 CLI로 조작하지 않았다. 이 기기의 3000번 포트를 다른 프로젝트의 서버가 쓰고 있었다.
+- Linux에서 시스템 브라우저를 찾는 것, Playwright의 Chromium이 있는 경우, 실제 검증 에이전트가 이 지시문대로 검증 CLI를 쓰는지는 실행해 보지 않았다.
+
+### 다시 볼 조건
+
+- 제품의 lint, 타입 검사, 포맷 검사가 `tools/agent-app/` 때문에 실패하는 일이 나온다.
+- 시스템의 Chrome에서 연결(`connectOverCDP`)이나 조작이 실패하는 일이 나온다.
+- 웹 앱이 최상위 폴더가 아닌 곳에 있는 모노레포를 쓴다.
+- 검증 CLI가 준비됐는데도 검증 에이전트가 조작 스크립트를 새로 쓴 일이 나온다.
+- 사용자가 엔진이 패키지까지 설치하기를 원한다.
 
 ## 관련해서 아직 정하지 않은 것
 
