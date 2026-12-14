@@ -76,7 +76,7 @@ function declare(
   );
 }
 
-function featureMap(entry: string): string {
+function featureMap(entry: string, work = "first-work"): string {
   return `# 화면
 
 ## 가는 길
@@ -101,7 +101,7 @@ npm run app -- open /
 
 ## 바꾼 작업
 
-- first-work
+- ${work}
 `;
 }
 
@@ -754,6 +754,114 @@ test("고친 선언이 조건에 걸리지 않으면 개발 단계에서 승인�
     before: { entrances: "바꿈 index", data: "없음", dependencies: "없음" },
     after: { entrances: "바꿈 settings", data: "없음", dependencies: "없음" },
   });
+});
+
+const SCREEN_DESIGN = `# 로그인 설계
+
+## 새 입구
+
+- 새 화면 /orders: \`src/app/orders/page.tsx\`. 컨벤션: CV2
+
+### UI1
+
+- 화면 이름: 주문 목록
+- 시안: 없음
+- 출처: FR1
+
+| 요소      | 표시 내용 | 표시 조건 | 사용자 행위 | 행위의 결과 |
+| --------- | --------- | --------- | ----------- | ----------- |
+| 주문 버튼 | 주문      | 언제나    | 누른다      | FR1         |
+
+- 빈 상태: 주문이 없으면 "주문이 없어요"를 보인다
+- 오류 상태: 불러오기에 실패하면 "다시 시도해 주세요"를 보인다
+
+## 컨벤션과 다른 점
+
+없음
+`;
+
+const ORDERS_PAGE = `import { Button } from "@/components/button";\nexport default function Orders() { return <Button />; }\n`;
+
+test("새 화면을 선언한 작업은 기능 지도 단계에서 그 화면의 지도를 쓴 뒤에도 끝까지 지난다", () => {
+  const approved = approveRequirements(declare("새 화면 /orders"));
+  write(DESIGN, SCREEN_DESIGN);
+  const requested = b58(project, "report");
+  approveCurrent(project, WORK, "prompt-design");
+  const designed = b58(project, "report");
+  write("src/app/orders/page.tsx", ORDERS_PAGE);
+  write("tests/session.test.ts", 'test("FR1 세션을 만든다", () => {});\n');
+  const developed = b58(project, "report");
+  const verified = b58(project, "report");
+  write("docs/features/orders.md", featureMap("src/app/orders/page.tsx", WORK));
+  const done = b58(project, "report");
+
+  expect(approved.json.nextStage).toBe("08-design");
+  expect(requested.json.waitingFor).toBe("approval");
+  expect(designed.json.nextStage).toBe("10-develop");
+  expect(checkOf(developed.json, "declared-changes").passed).toBe(true);
+  expect(developed.json.nextStage).toBe("11-verify");
+  expect(verified.json.nextStage).toBe("12-features");
+  expect(problemsOf(done.json, "spec-format")).toEqual([]);
+  expect(problemsOf(done.json, "design-format")).toEqual([]);
+  expect(done.json.passed).toBe(true);
+  expect(done.json.nextStage).toBeNull();
+  expect(done.json.summary.design).toEqual({
+    status: "completed",
+    skipped: null,
+    reopened: [],
+  });
+  expect(done.json.summary.featureMaps).toEqual(["docs/features/orders.md"]);
+});
+
+test("이 작업이 만든 지도는 선언한 새 입구로 치고, 선언하지 않은 입구의 지도는 새 입구로 쓰게 한다", () => {
+  approveRequirements(declare("새 화면 /orders"));
+  write(DESIGN, SCREEN_DESIGN);
+  b58(project, "report");
+  approveCurrent(project, WORK, "prompt-design");
+  b58(project, "report");
+  write("src/app/orders/page.tsx", ORDERS_PAGE);
+  write("docs/features/orders.md", featureMap("src/app/orders/page.tsx", WORK));
+  const declared = b58(project, "report");
+  write("src/components/dialog.tsx", "export function Dialog() {}\n");
+  write(
+    "docs/features/index-dialog.md",
+    featureMap("src/components/dialog.tsx", WORK),
+  );
+  const undeclared = b58(project, "report");
+
+  expect(problemsOf(declared.json, "spec-format")).toEqual([]);
+  expect(checkOf(declared.json, "declared-changes").passed).toBe(true);
+  expect(problemsOf(undeclared.json, "declared-changes")).toEqual([
+    expect.stringContaining(
+      '이 작업이 만든 기능 지도 index-dialog의 입구가 "입구"에 없다. 바꾼 파일: src/components/dialog.tsx.',
+    ),
+  ]);
+});
+
+test("작업을 시작할 때 있던 지도는 이 작업 ID를 바꾼 작업에 더해도 새 입구로 쓸 수 없다", () => {
+  approveRequirements(declare("바꿈 settings"));
+  write(
+    "docs/features/settings.md",
+    featureMap("src/app/settings/page.tsx", `first-work\n- ${WORK}`),
+  );
+  writeSpec(project, WORK, declare("새 화면 /settings"), null);
+
+  expect(problemsOf(b58(project, "report").json, "spec-format")).toEqual([
+    expect.stringContaining(
+      "이미 기능 지도가 있는 입구다: docs/features/settings.md",
+    ),
+  ]);
+});
+
+test("작업을 시작할 때 있던 지도가 없는 입구를 경로로 선언하면, 이 작업이 그 입구의 지도를 만든 뒤에도 선언이 통과한다", () => {
+  approveRequirements(declare("바꿈 src/legacy/main.ts"));
+  write("src/legacy/main.ts", "export const legacy = 2;\n");
+  write("docs/features/legacy.md", featureMap("src/legacy/main.ts", WORK));
+
+  const { json } = b58(project, "report");
+
+  expect(problemsOf(json, "spec-format")).toEqual([]);
+  expect(checkOf(json, "declared-changes").passed).toBe(true);
 });
 
 test("작업이 컨벤션 문서를 바꾸면 설계 문서의 컨벤션과 다른 점에 써야 한다", () => {

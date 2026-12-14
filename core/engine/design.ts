@@ -234,21 +234,47 @@ export function mapNameOf(name: string): string {
   return parts.length === 0 ? "index" : parts.join("-");
 }
 
+// 이 작업이 만든 기능 지도의 이름이다. 지도의 "바꾼 작업"에 이 작업 ID가 있고, 작업을 시작할 때 없던 지도다.
+// 시작할 때 있었는지는 시작 커밋에 그 파일이 있는지로 정한다. 시작할 때 커밋하지 않은 채 있던 파일은 있던 것으로 친다.
+// 시작 커밋을 모르면 "바꾼 작업"에 이 작업 ID만 있는 지도를 이 작업이 만든 것으로 본다.
+export function mapsCreatedBy(
+  maps: { name: string; path: string; works: string[] }[],
+  root: string,
+  state: WorkState,
+): Set<string> {
+  const base = state.base;
+  const dirty = new Set(state.dirty ?? []);
+  return new Set(
+    maps
+      .filter((map) => {
+        if (!map.works.includes(state.id)) return false;
+        if (base === null) {
+          return map.works.every((work) => work === state.id);
+        }
+        return !dirty.has(map.path) && fileAt(root, base, map.path) === null;
+      })
+      .map((map) => map.name),
+  );
+}
+
 // "바뀌는 곳"의 입구가 가리키는 지도와 파일이 있는지 본다. 형식 검사에 더하는 문제다.
+// 이 작업이 만든 지도는 이미 있던 지도로 보지 않는다. 기능 지도 단계가 새 입구의 지도를 쓴 뒤에도 선언이 그대로 통과해야 한다.
 export function checkDeclaredEntrances(
   root: string,
-  work: string,
+  state: WorkState,
   declared: Declaration,
 ): Problem[] {
-  const file = documentPaths(work).requirements;
+  const file = documentPaths(state.id).requirements;
   const line = declared.fieldLines.entrances;
   const problems: Problem[] = [];
   const report = (message: string) =>
     problems.push({ file, line, rule: CHANGES_SECTION, message });
   const maps = listEntrances(root);
   const known = new Set(maps.map((map) => map.name));
+  const created = mapsCreatedBy(maps, root, state);
   const mapOfEntry = new Map<string, string>();
   for (const map of maps) {
+    if (created.has(map.name)) continue;
     for (const entry of map.entries) mapOfEntry.set(entry, map.name);
   }
   for (const entrance of declared.entrances) {
@@ -281,7 +307,8 @@ export function checkDeclaredEntrances(
       (entrance.type === "화면" ||
         entrance.type === "API" ||
         entrance.type === "대화상자") &&
-      known.has(mapNameOf(entrance.name))
+      known.has(mapNameOf(entrance.name)) &&
+      !created.has(mapNameOf(entrance.name))
     ) {
       const name = mapNameOf(entrance.name);
       report(
@@ -1084,16 +1111,32 @@ export function checkDeclaredChanges(
   } else {
     const current = changedFiles.filter((path) => isFile(join(root, path)));
     const reached = mapsReaching(root, current);
+    // 이 작업이 만든 지도는 새 입구나, 지도가 없던 기존 입구(경로로 선언한 입구)의 지도다. 그 선언이 있으면 선언한 입구로 친다.
+    const maps = listEntrances(root);
+    const made = mapsCreatedBy(maps, root, state);
+    const newNames = new Set(created.map((item) => mapNameOf(item.name)));
+    const paths = new Set([...existing].map((ref) => posix.normalize(ref)));
+    for (const map of maps) {
+      if (!made.has(map.name)) continue;
+      if (
+        newNames.has(map.name) ||
+        map.entries.some((entry) => paths.has(entry))
+      ) {
+        existing.add(map.name);
+      }
+    }
     const undeclared = new Map<string, string[]>();
-    for (const [path, maps] of reached) {
-      for (const map of maps) {
+    for (const [path, names] of reached) {
+      for (const map of names) {
         if (existing.has(map)) continue;
         undeclared.set(map, [...(undeclared.get(map) ?? []), path]);
       }
     }
-    for (const [map, paths] of [...undeclared].sort()) {
+    for (const [map, files] of [...undeclared].sort()) {
       problems.push(
-        `기능 지도 ${map}의 입구에서 닿는 파일을 바꿨는데 "입구"에 "바꿈 ${map}"이 없다. 바꾼 파일: ${paths.join(", ")}. 바꿔야 하는 파일이면 "바뀌는 곳"을 고치고 ${fix}. 바꾸지 않아도 되는 파일이면 되돌린다.`,
+        made.has(map)
+          ? `이 작업이 만든 기능 지도 ${map}의 입구가 "입구"에 없다. 바꾼 파일: ${files.join(", ")}. 이 작업 전에 없던 입구면 "새 <종류> <이름>"을, 지도가 없던 기존 입구면 "바꿈 <입구 파일의 경로>"를 더하고 ${fix}.`
+          : `기능 지도 ${map}의 입구에서 닿는 파일을 바꿨는데 "입구"에 "바꿈 ${map}"이 없다. 바꾼 파일: ${files.join(", ")}. 바꿔야 하는 파일이면 "바뀌는 곳"을 고치고 ${fix}. 바꾸지 않아도 되는 파일이면 되돌린다.`,
       );
     }
     for (const path of current) {

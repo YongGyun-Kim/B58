@@ -469,10 +469,12 @@ function mapName(path: string): string {
 // 지도마다 이름과 "관련 코드"의 입구 파일이다. 이름은 지도의 파일 이름에서 .md를 뺀 것이다.
 export function listEntrances(
   root: string,
-): { name: string; entries: string[] }[] {
+): { name: string; path: string; entries: string[]; works: string[] }[] {
   return readMaps(root).map((map) => ({
     name: mapName(map.path),
+    path: map.path,
     entries: map.entries,
+    works: map.works,
   }));
 }
 

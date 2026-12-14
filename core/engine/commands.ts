@@ -471,7 +471,13 @@ export function next(root: string, work: string | undefined) {
     ...(design !== null
       ? {
           design: beforeDesign
-            ? { ...design, maps: listEntrances(root) }
+            ? {
+                ...design,
+                maps: listEntrances(root).map(({ name, entries }) => ({
+                  name,
+                  entries,
+                })),
+              }
             : design,
         }
       : {}),
@@ -600,7 +606,7 @@ function runChecks(
           check.id,
           designWork,
           designWork
-            ? (declared) => checkDeclaredEntrances(root, state.id, declared)
+            ? (declared) => checkDeclaredEntrances(root, state, declared)
             : undefined,
         ),
       );
