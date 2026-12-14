@@ -72,6 +72,12 @@ const TIMER = `# 타이머
 
 - 휴식 타이머
 
+## 바뀌는 곳
+
+- 입구: 없음
+- 데이터: 없음
+- 의존성: 없음
+
 ## 결정
 
 - D1. 알림음은 운영체제의 기본 알림음을 쓴다.
@@ -273,6 +279,11 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
     weakDecisions: [
       { id: "D1", text: "알림음은 운영체제의 기본 알림음을 쓴다." },
     ],
+    design: {
+      status: "skipped",
+      skipped: expect.stringContaining("설계의 네 조건에 걸리지 않았다"),
+      reopened: [],
+    },
     changedFiles: null,
     changedBeforeStart: null,
     featureMaps: null,
@@ -375,9 +386,10 @@ test("실행 확인 기준이 없으면 검증 단계는 검증 에이전트 없
 });
 
 test("검증 단계의 next는 웹 프로젝트의 검증 CLI가 준비됐는지 알려 준다", () => {
-  approveTimer();
+  // 작업을 시작하기 전부터 있던 의존성이다. 작업 중에 더하면 "바뀌는 곳"과 대조하는 검사가 실패한다.
   const web = { dependencies: { react: "^19.0.0" } };
   write("package.json", `${JSON.stringify(web, null, 2)}\n`);
+  approveTimer();
   b58(project, "report");
   const appCli = () => b58(project, "next").json.verification.appCli;
 
@@ -638,12 +650,14 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
     expect(reported.json.review.documents).toHaveLength(2);
     expect(reported.json.checks.map((c: { id: string }) => c.id)).toEqual([
       "spec-format",
+      "conventions",
+      "design-format",
       "approval",
     ]);
     const approval = checkOf(reported.json, "approval");
     expect(approval.output?.status).toBe("changed");
     expect(approval.output?.reason).toContain(
-      "검사 lint, typecheck, test, criteria-tests를 실행하지 않았다",
+      "검사 declared-changes, lint, typecheck, test, criteria-tests를 실행하지 않았다",
     );
     expect(reported.json.next).toContain("review.changes");
     expect(reported.json.review.changes).toEqual({
@@ -654,6 +668,7 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
       removed: [],
       outOfScope: { added: ["가입"], removed: [] },
       terms: { added: [], removed: [] },
+      declared: null,
       unlisted: false,
       documents: ["docs/work/add-login/requirements.md"],
     });
@@ -800,6 +815,7 @@ test("개발 단계에서 요구사항을 고치고 결정을 더하면 review.c
     removed: [],
     outOfScope: { added: [], removed: [] },
     terms: { added: [], removed: [] },
+    declared: null,
     unlisted: false,
     documents: ["docs/work/add-timer/requirements.md"],
   });
@@ -894,6 +910,7 @@ test("지운 항목은 removed에, 바뀐 기준과 목적은 종류와 함께 �
     ],
     outOfScope: { added: ["알림음 끄기"], removed: ["휴식 타이머"] },
     terms: { added: [], removed: [] },
+    declared: null,
     unlisted: false,
     documents: ["docs/work/add-timer/requirements.md"],
   });

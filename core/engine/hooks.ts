@@ -21,7 +21,8 @@ import {
   type Verdict,
   type WorkState,
 } from "./record.ts";
-import { EXECUTION_CHECK, hashDocuments, summarizeSpec } from "./spec.ts";
+import { approvalDocuments } from "./design.ts";
+import { EXECUTION_CHECK, summarizeSpec } from "./spec.ts";
 import { isHostPrompt, transcriptOrigin } from "./turn.ts";
 
 export const HOOK_NAMES = [
@@ -323,7 +324,7 @@ function stop(input: HookInput): HookResult {
   const waitsForApproval = (state: WorkState): boolean =>
     state.current !== null &&
     stageHasBuiltin(state.current, "approval") &&
-    approvalStatus(state, hashDocuments(root, state.id)) !== "approved";
+    approvalStatus(state, approvalDocuments(root, state)) !== "approved";
   const open = listOpenWorks(root).filter(
     ({ state }) =>
       known.works.includes(state.id) &&

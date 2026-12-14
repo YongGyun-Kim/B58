@@ -16,8 +16,11 @@ type CriterionEntry = {
   requirements?: string[];
 };
 
+type DeclaredLines = { entrances: string; data: string; dependencies: string };
+
 // 승인하거나 승인을 요청할 때의 문서 내용이다. 다시 승인을 요청할 때 바뀐 것을 계산하는 데 쓴다.
 // 0.9.x가 저장한 요약에는 terms, stories, blocks와 기준의 requirements가 없다.
+// 설계 단계가 없던 엔진이 저장한 요약에는 declared가 없다.
 export type SpecSnapshot = {
   purpose: string;
   requirements: Requirement[];
@@ -29,6 +32,7 @@ export type SpecSnapshot = {
   terms?: string[];
   stories?: Story[];
   blocks?: Block[];
+  declared?: DeclaredLines | null;
 };
 
 const KINDS = [
@@ -54,6 +58,11 @@ export type SpecChanges = {
   removed: { kind: Kind; id: string; before: Entry }[];
   outOfScope: Lines;
   terms: Lines;
+  // "바뀌는 곳"의 세 줄이 바뀌었으면 이전 값과 지금 값이다. 그대로면 null이다.
+  declared: {
+    before: DeclaredLines | null;
+    after: DeclaredLines | null;
+  } | null;
   // true면 문서에 이 목록으로 드러나지 않은 변경이 있을 수 있다.
   // 목록이 모두 비었는데 문서가 다르거나, 기준 문서의 요약이 이전 형식이라 비교하지 못한 칸이 있을 때다.
   unlisted: boolean;
@@ -101,6 +110,7 @@ export function snapshotSpec(summary: SpecSummary): SpecSnapshot {
       priority,
     })),
     blocks: summary.blocks.map(({ id, fields }) => ({ id, fields })),
+    declared: summary.declared === null ? null : { ...summary.declared.lines },
   };
 }
 
@@ -166,6 +176,12 @@ export function isSpecSnapshot(value: unknown): value is SpecSnapshot {
             (field) => typeof field === "string",
           ),
       ),
+    ) &&
+    optional(
+      value.declared,
+      (declared) =>
+        declared === null ||
+        hasStrings(declared, ["entrances", "data", "dependencies"]),
     )
   );
 }
@@ -212,8 +228,19 @@ export function compareSnapshots(
     removed: [],
     outOfScope: compareLines(before.outOfScope, after.outOfScope),
     terms: { added: [], removed: [] },
+    declared: null,
     unlisted: false,
   };
+  // 설계 단계가 없던 엔진의 요약에는 이 칸이 없다. 그런 작업에는 "바뀌는 곳"이 없어서 비교하지 않는다.
+  if (
+    before.declared !== undefined &&
+    canonical(before.declared) !== canonical(after.declared ?? null)
+  ) {
+    changes.declared = {
+      before: before.declared,
+      after: after.declared ?? null,
+    };
+  }
   if (before.terms === undefined) {
     partial = true;
   } else {
@@ -259,6 +286,7 @@ export function compareSnapshots(
   }
   const listed =
     changes.purpose !== null ||
+    changes.declared !== null ||
     changes.added.length > 0 ||
     changes.changed.length > 0 ||
     changes.removed.length > 0 ||

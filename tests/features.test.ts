@@ -13,6 +13,7 @@ import {
   makeEmptyProject,
   requestApproval,
   verifierStops,
+  writeConventions,
   writeSpec,
 } from "./helpers.ts";
 
@@ -140,6 +141,12 @@ ${items}
 
 - 버튼 색
 
+## 바뀌는 곳
+
+- 입구: 없음
+- 데이터: 없음
+- 의존성: 없음
+
 ## 결정
 
 없음
@@ -213,12 +220,15 @@ test("새 단계 기능 지도는 검증 단계 뒤에 오고 형식, 승인, �
 
   expect(stages.map((stage) => stage.id)).toEqual([
     "05-requirements",
+    "08-design",
     "10-develop",
     "11-verify",
     "12-features",
   ]);
   expect(stages.at(-1)?.checks).toEqual([
     "spec-format",
+    "conventions",
+    "design-format",
     "approval",
     "feature-map",
   ]);
@@ -639,6 +649,7 @@ const TIMER_VERDICT = `판정: 통과
 
 function reachFeatures(): void {
   writeProduct();
+  writeConventions(project);
   git("init", "-q");
   commitAll("처음");
   requestApproval(project, "add-timer", "타이머", spec("타이머", 2), null);

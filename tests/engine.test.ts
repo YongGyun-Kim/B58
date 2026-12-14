@@ -12,6 +12,8 @@ import { join } from "node:path";
 import {
   b58,
   checkOf,
+  FAKE_LINT_FILE,
+  FAKE_TEST_FILE,
   makeProject,
   startDeveloping,
   useLintCommand,
@@ -42,11 +44,14 @@ test("start는 작업을 만들고 첫 단계의 지시문을 준다", () => {
   expect(json.instruction).toContain("요구사항 문서");
   expect(json.checks.map((check: { id: string }) => check.id)).toEqual([
     "spec-format",
+    "conventions",
     "approval",
   ]);
   expect(json.documents).toEqual({
     requirements: "docs/work/add-login/requirements.md",
     stories: "docs/work/add-login/stories.md",
+    design: "docs/work/add-login/design.md",
+    contract: "docs/work/add-login/contract.md",
   });
   expect(json.approval.status).toBe("none");
   expect(json.lastAttempt).toBeNull();
@@ -66,8 +71,19 @@ test("요구사항 단계가 끝나면 개발 단계의 지시문을 준다", ()
       title: "요구사항 문서의 형식",
       builtin: "spec-format",
     },
+    { id: "conventions", title: "컨벤션 문서", builtin: "conventions" },
+    {
+      id: "design-format",
+      title: "설계 문서의 형식",
+      builtin: "design-format",
+    },
     { id: "approval", title: "사용자의 승인", builtin: "approval" },
-    { id: "lint", title: "lint", command: [process.execPath, "fake-lint.mjs"] },
+    {
+      id: "declared-changes",
+      title: "바뀌는 곳과 실제 변경의 대조",
+      builtin: "declared-changes",
+    },
+    { id: "lint", title: "lint", command: [process.execPath, FAKE_LINT_FILE] },
     {
       id: "typecheck",
       title: "타입 검사",
@@ -78,7 +94,7 @@ test("요구사항 단계가 끝나면 개발 단계의 지시문을 준다", ()
     {
       id: "test",
       title: "테스트",
-      command: [process.execPath, "fake-test.mjs"],
+      command: [process.execPath, FAKE_TEST_FILE],
     },
     {
       id: "criteria-tests",
@@ -145,7 +161,7 @@ test("증거 파일은 검사 명령의 출력과 종료 코드를 담는다", (
     readFileSync(join(project, String(checkOf(json, "lint").evidence)), "utf8"),
   );
   expect(evidence.exitCode).toBe(1);
-  expect(evidence.command).toEqual([process.execPath, "fake-lint.mjs"]);
+  expect(evidence.command).toEqual([process.execPath, FAKE_LINT_FILE]);
   expect(JSON.parse(evidence.stdout).failing).toEqual(["a.ts"]);
 });
 
@@ -189,7 +205,7 @@ test("하위 폴더에서 실행해도 프로젝트의 기록을 찾는다", () 
 
   expect(code).toBe(0);
   expect(checkOf(json, "lint").evidence).toBe(
-    join(".b58", "work", "add-login", "evidence", "6-lint.json"),
+    join(".b58", "work", "add-login", "evidence", "7-lint.json"),
   );
   expect(existsSync(join(nested, ".b58"))).toBe(false);
 });

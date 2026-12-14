@@ -69,11 +69,17 @@ function reachVerify(id = "add-login"): void {
 
 function events(id = "add-login"): { type: string; verdict?: string }[] {
   const file = join(project, ".b58", "work", id, "events.jsonl");
-  return readFileSync(file, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line))
-    .filter((event) => event.stage !== "05-requirements");
+  return (
+    readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      // 요구사항 단계의 사건과 설계 단계를 건너뛴 사건은 이 파일의 시험과 관계가 없다.
+      .filter(
+        (event) =>
+          event.stage !== "05-requirements" && event.stage !== "08-design",
+      )
+  );
 }
 
 beforeEach(() => {

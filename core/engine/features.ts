@@ -462,6 +462,37 @@ export function describeEarlierMaps(
   };
 }
 
+function mapName(path: string): string {
+  return path.slice(FEATURES_DIR.length + 1, -".md".length);
+}
+
+// 지도마다 이름과 "관련 코드"의 입구 파일이다. 이름은 지도의 파일 이름에서 .md를 뺀 것이다.
+export function listEntrances(
+  root: string,
+): { name: string; path: string; entries: string[]; works: string[] }[] {
+  return readMaps(root).map((map) => ({
+    name: mapName(map.path),
+    path: map.path,
+    entries: map.entries,
+    works: map.works,
+  }));
+}
+
+// 이 작업에서 바뀐 제품 코드 파일마다 그 파일에 닿는 지도의 이름이다. 닿는 지도가 없는 파일은 넣지 않는다.
+export function mapsReaching(
+  root: string,
+  changed: string[],
+): Map<string, string[]> {
+  const maps = readMaps(root);
+  const reached = reachOf(root, maps);
+  const found = new Map<string, string[]>();
+  for (const path of productFiles(root, changed)) {
+    const names = touching(maps, reached, path).map((map) => mapName(map.path));
+    if (names.length > 0) found.set(path, names);
+  }
+  return found;
+}
+
 // 마지막 요약에 넣는, 이 작업에서 만들거나 고친 지도와 _outside.md에 새로 적은 파일이다.
 export function describeMapChanges(
   root: string,

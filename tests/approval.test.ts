@@ -67,7 +67,7 @@ test("형식 검사가 실패하면 승인을 요청하지 않는다", () => {
   expect(json.review).toBeNull();
   expect(json.checks[0]).toMatchObject({ id: "spec-format", passed: false });
   expect(json.checks[0].output.problemCount).toBe(1);
-  expect(json.checks[1].output.reason).toContain("승인 요청을 기록하지 않았다");
+  expect(json.checks[2].output.reason).toContain("승인 요청을 기록하지 않았다");
   // 최상위 next는 실패한 형식 검사의 안내다. 승인 검사의 "다른 검사를 먼저 고친다"는 넣지 않는다.
   expect(json.next).toBe(
     `${json.checks[0].output.next} 그 뒤에 b58 report를 다시 실행한다.`,
@@ -85,6 +85,7 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
   expect(json.waitingFor).toBe("approval");
   expect(json.checks).toMatchObject([
     { id: "spec-format", passed: true },
+    { id: "conventions", passed: true },
     { id: "approval", passed: false, output: { status: "none" } },
   ]);
   expect(json.next).toContain("승인을 요청한 뒤 멈춘다");
@@ -114,6 +115,19 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
     changes: null,
     changesReason:
       "사용자가 승인한 문서와 앞에서 승인을 요청한 다른 문서가 없다. 처음 승인을 요청하는 문서다.",
+    design: {
+      required: false,
+      conditions: [],
+      contract: false,
+      reason: expect.stringContaining("설계 단계를 건너뛴다."),
+      declared: { entrances: "없음", data: "없음", dependencies: "없음" },
+      documents: {
+        design: "docs/work/add-login/design.md",
+        contract: "docs/work/add-login/contract.md",
+      },
+      deviations: [],
+    },
+    conventions: { path: "docs/conventions.md", status: "none" },
   });
   expect(types()).toEqual([
     "work-started",
@@ -188,7 +202,7 @@ test("승인을 기다리는 동안 다시 보고해도 승인 요청을 새로 
 
   expect(again.code).toBe(0);
   expect(again.json.waitingFor).toBe("approval");
-  expect(again.json.checks[1].output.status).toBe("waiting");
+  expect(again.json.checks[2].output.status).toBe("waiting");
   expect(types().filter((type) => type === "approval-requested")).toHaveLength(
     1,
   );
@@ -217,7 +231,8 @@ test("사용자가 승인 요청 뒤에 입력한 턴의 승인 명령은 기록
   expect(approved.json.approved).toBe(true);
   expect(reported.code).toBe(0);
   expect(reported.json.nextStage).toBe("10-develop");
-  expect(events().at(-2)).toMatchObject({
+  expect(reported.json.skipped.stage).toBe("08-design");
+  expect(events().at(-3)).toMatchObject({
     type: "stage-approved",
     session: "session-spec",
     prompt: "prompt-1",
@@ -299,7 +314,7 @@ test("문서가 바뀐 뒤에는 그 전에 들어온 입력으로 승인할 수
 
   const denied = callsApprove(project, "prompt-1", WORK);
 
-  expect(reported.json.checks[1].output.status).toBe("changed");
+  expect(reported.json.checks[2].output.status).toBe("changed");
   expect(types().filter((type) => type === "approval-requested")).toHaveLength(
     2,
   );
@@ -330,8 +345,8 @@ test("승인 뒤에 문서가 바뀌면 승인을 다시 받아야 한다", () =
 
   expect(reported.code).toBe(0);
   expect(reported.json.waitingFor).toBe("approval");
-  expect(reported.json.checks[1].output.status).toBe("changed");
-  expect(reported.json.checks[1].output.reason).toContain(
+  expect(reported.json.checks[2].output.status).toBe("changed");
+  expect(reported.json.checks[2].output.reason).toContain(
     "이전의 승인은 쓸 수 없다",
   );
   expect(approval().status).toBe("waiting");
