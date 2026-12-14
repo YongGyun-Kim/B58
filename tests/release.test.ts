@@ -146,6 +146,7 @@ test(
     expect(JSON.parse(started.stdout).stage.id).toBe("05-requirements");
     expect(JSON.parse(reported.stdout).checks).toMatchObject([
       { id: "spec-format", passed: true },
+      { id: "conventions", passed: true },
       { id: "approval", passed: false, output: { status: "none" } },
     ]);
     const events = join(project, ".b58", "work", "add-login", "events.jsonl");

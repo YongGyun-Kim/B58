@@ -176,7 +176,7 @@ test("status는 그만둔 작업을 끝난 작업과 다르게 보여 주고 이
   });
   expect(
     cancelled.stages.map((stage: { status: string }) => stage.status),
-  ).toEqual(["cancelled", "pending", "pending", "pending"]);
+  ).toEqual(["cancelled", "pending", "pending", "pending", "pending"]);
 });
 
 test("훅이 확인하지 않은 그만두기와 작업을 시작한 턴의 그만두기는 기록하지 않는다", () => {

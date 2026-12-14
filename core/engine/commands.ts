@@ -19,12 +19,29 @@ import {
   type CheckDefinition,
   type StageDefinition,
 } from "./definitions.ts";
+import { checkConventions, describeConventions } from "./conventions.ts";
+import {
+  approvalDocuments,
+  checkDeclaredChanges,
+  checkDeclaredEntrances,
+  checkDesign,
+  conventionsStatus,
+  describeDesign,
+  DESIGN_STAGE,
+  isDesignWork,
+  planReopen,
+  planSkip,
+  projectSnapshot,
+  readDeviations,
+  workDocuments,
+} from "./design.ts";
 import { EngineError } from "./errors.ts";
 import {
   checkFeatureMap,
   describeEarlierMaps,
   describeFeatures,
   describeMapChanges,
+  listEntrances,
 } from "./features.ts";
 import { changesSince, headCommit, workChanges } from "./git.ts";
 import { CANCEL_REQUEST, takeGrant } from "./local.ts";
@@ -70,11 +87,17 @@ type StageChecks = { stage: StageDefinition; checks: CheckDefinition[] };
 type ChangeBase = "approved" | "requested";
 
 // 용어, 스토리, 블록은 바뀐 것을 계산할 때만 쓴다. review에는 넣지 않는다.
-type Review = Omit<SpecSummary, "criteria" | "terms" | "stories" | "blocks"> & {
+// declared는 design에 계산한 결과와 함께 넣는다.
+type Review = Omit<
+  SpecSummary,
+  "criteria" | "terms" | "stories" | "blocks" | "declared"
+> & {
   userChecks: { id: string; then: string[] }[];
   documents: string[];
   changes: (SpecChanges & { base: ChangeBase; documents: string[] }) | null;
   changesReason: string | null;
+  design: ReturnType<typeof describeReviewDesign>;
+  conventions: { path: string; status: string } | null;
 };
 
 type SpecFacts = {
@@ -135,7 +158,18 @@ function openStage(state: WorkState): string {
   return state.current;
 }
 
-function resolveStage(root: string, stageId: string): StageChecks {
+// 설계 단계와 함께 더한 검사다. 설계 단계가 없던 엔진으로 시작한 작업은 이 검사 없이 이전 순서대로 끝난다.
+const DESIGN_CHECKS: BuiltinCheck[] = [
+  "conventions",
+  "design-format",
+  "declared-changes",
+];
+
+function resolveStage(
+  root: string,
+  stageId: string,
+  state: WorkState,
+): StageChecks {
   const definitions = loadChecks();
   const stage = loadStages(definitions).find((item) => item.id === stageId);
   if (stage === undefined) {
@@ -146,10 +180,15 @@ function resolveStage(root: string, stageId: string): StageChecks {
     );
   }
   const overrides = readCommandOverrides(root, definitions);
+  const designWork = isDesignWork(state);
   const checks = stage.checks.flatMap((id): CheckDefinition[] => {
     const definition = definitions.get(id);
     if (definition === undefined) return [];
-    if ("builtin" in definition) return [definition];
+    if ("builtin" in definition) {
+      return designWork || !DESIGN_CHECKS.includes(definition.builtin)
+        ? [definition]
+        : [];
+    }
     return [
       { ...definition, command: overrides.get(id) ?? definition.command },
     ];
@@ -206,6 +245,20 @@ function lastPassedChecks(state: WorkState): CheckRecord[] {
   return [...latest.values()];
 }
 
+// 마지막 요약에 넣는 설계 단계의 결과다. 설계 단계가 없던 작업은 null이다.
+function describeDesignResult(state: WorkState) {
+  if (!isDesignWork(state)) return null;
+  const stage = state.stages.find((item) => item.id === DESIGN_STAGE);
+  return {
+    status: stage?.status ?? null,
+    skipped:
+      state.skipped.find((item) => item.stage === DESIGN_STAGE)?.reason ?? null,
+    reopened: state.reopened
+      .filter((item) => item.stage === DESIGN_STAGE)
+      .map(({ from, reason }) => ({ from, reason })),
+  };
+}
+
 function describeCompletion(root: string, state: WorkState) {
   const spec = summarizeSpec(root, state.id);
   const criteria = spec?.criteria ?? [];
@@ -233,6 +286,7 @@ function describeCompletion(root: string, state: WorkState) {
     weakDecisions: (spec?.decisions ?? [])
       .filter((decision) => decision.basis === WEAK_BASIS)
       .map(({ id, text }) => ({ id, text })),
+    design: describeDesignResult(state),
     ...changes,
     ...describeMapChanges(root, state.base, changes.changedFiles),
   };
@@ -307,22 +361,44 @@ function describeChanges(
       documents.find((document) => document.path === path)?.sha256,
   );
   const changes = compareSnapshots(compared.snapshot, snapshotSpec(summary));
+  // 요약은 요구사항 문서와 스토리 문서만 담는다. 설계 문서, 계약 문서, 컨벤션 문서가 바뀌면 목록에 없는 변경이다.
+  const { requirements, stories } = documentPaths(state.id);
+  const outside = differing.some(
+    (path) => path !== requirements && path !== stories,
+  );
   return {
     changes: {
       base: compared.base,
       ...changes,
-      unlisted: changes.unlisted && differing.length > 0,
+      unlisted: (changes.unlisted && differing.length > 0) || outside,
       documents: differing,
     },
     changesReason: null,
   };
 }
 
+// 승인 요청에 넣는 설계 단계의 판정이다. 사용자가 승인할 때 이 작업이 설계를 거치는지 안다.
+function describeReviewDesign(root: string, state: WorkState) {
+  const design = describeDesign(root, state);
+  if (design === null) return null;
+  const { required, conditions, contract, reason, declared, documents } =
+    design;
+  return {
+    required,
+    conditions,
+    contract,
+    reason,
+    declared,
+    documents,
+    deviations: readDeviations(root, state.id),
+  };
+}
+
 function describeReview(root: string, state: WorkState): Review | null {
   const summary = summarizeSpec(root, state.id);
   if (summary === null) return null;
-  const documents = hashDocuments(root, state.id);
-  const { criteria, terms, stories, blocks, ...rest } = summary;
+  const documents = approvalDocuments(root, state);
+  const { criteria, terms, stories, blocks, declared, ...rest } = summary;
   return {
     ...rest,
     userChecks: criteria
@@ -330,6 +406,13 @@ function describeReview(root: string, state: WorkState): Review | null {
       .map(({ id, then }) => ({ id, then })),
     documents: documents.map((document) => document.path),
     ...describeChanges(state, summary, documents),
+    design: describeReviewDesign(root, state),
+    conventions: isDesignWork(state)
+      ? {
+          path: describeConventions(root, state, false).path,
+          status: conventionsStatus(root, state),
+        }
+      : null,
   };
 }
 
@@ -364,10 +447,15 @@ export function next(root: string, work: string | undefined) {
       summary: describeCompletion(root, state),
     };
   }
-  const { stage, checks } = resolveStage(root, state.current);
+  const { stage, checks } = resolveStage(root, state.current, state);
   const facts = specFacts(root, state.id);
   const last = state.lastReport;
-  const written = hashDocuments(root, state.id);
+  const written = approvalDocuments(root, state);
+  const design = describeDesign(root, state);
+  const beforeDesign =
+    design !== null &&
+    state.stages.findIndex((item) => item.id === stage.id) <
+      state.stages.findIndex((item) => item.id === DESIGN_STAGE);
   return {
     work: target,
     done: false,
@@ -377,7 +465,18 @@ export function next(root: string, work: string | undefined) {
       "builtin" in check ? check : planCommand(root, check, facts.automated),
     ),
     ...(uses(checks, "spec-format") || written.length > 0
-      ? { documents: documentPaths(state.id) }
+      ? { documents: workDocuments(state) }
+      : {}),
+    // 요구사항 단계에서는 "바뀌는 곳"을 쓸 때 볼 기능 지도의 이름과 입구 파일도 준다.
+    ...(design !== null
+      ? {
+          design: beforeDesign
+            ? { ...design, maps: listEntrances(root) }
+            : design,
+        }
+      : {}),
+    ...(uses(checks, "conventions") && isDesignWork(state)
+      ? { conventions: describeConventions(root, state, true) }
       : {}),
     ...(uses(checks, "approval")
       ? { approval: describeApproval(state, written) }
@@ -434,6 +533,8 @@ export function start(
   // 시작할 때 이미 바뀌어 있던 파일은 이 작업의 변경이 아니다. 기록을 만들기 전에 계산한다.
   const head = headCommit(root);
   const dirty = head === null ? null : changesSince(root, head);
+  // 개발 뒤에 새 의존성, 새 실행 파일, 컨벤션 문서의 변경을 이 상태와 비교한다.
+  const project = projectSnapshot(root);
   appendEvent(root, work, {
     seq: 1,
     at: new Date().toISOString(),
@@ -444,6 +545,7 @@ export function start(
     engine: VERSION,
     base: head,
     dirty,
+    project,
   });
   return next(root, work);
 }
@@ -454,22 +556,35 @@ function workFiles(root: string, state: WorkState): string[] | null {
   return state.base === null ? null : changesSince(root, state.base);
 }
 
-// 문서가 승인받은 것과 다르면 형식 검사만 실행하고 승인을 요청한다. 다른 검사는 승인을 받은 뒤에 실행한다.
+// 승인을 받기 전에도 실행하는 문서 검사다.
+const DOCUMENT_CHECKS: BuiltinCheck[] = [
+  "spec-format",
+  "design-format",
+  "conventions",
+];
+
+function isDocumentCheck(check: CheckDefinition): boolean {
+  return DOCUMENT_CHECKS.some((builtin) => isBuiltin(check, builtin));
+}
+
+// 문서가 승인받은 것과 다르면 문서 검사만 실행하고 승인을 요청한다. 다른 검사는 승인을 받은 뒤에 실행한다.
 function runChecks(
   root: string,
   state: WorkState,
+  stageId: string,
   checks: CheckDefinition[],
 ): { runs: CheckRun[]; request: DocumentRef[] | null } {
   const gate = checks.find((check) => isBuiltin(check, "approval"));
-  const documents = gate === undefined ? [] : hashDocuments(root, state.id);
+  const documents = gate === undefined ? [] : approvalDocuments(root, state);
   const holding =
     gate !== undefined && approvalStatus(state, documents) !== "approved";
   const facts = specFacts(root, state.id);
+  const designWork = isDesignWork(state);
   const others = new Map<string, CheckRun>();
   const held: string[] = [];
   for (const check of checks) {
     if (check === gate) continue;
-    if (holding && !isBuiltin(check, "spec-format")) {
+    if (holding && !isDocumentCheck(check)) {
       held.push(check.id);
     } else if (!("builtin" in check)) {
       const plan = planCommand(root, check, facts.automated);
@@ -477,7 +592,32 @@ function runChecks(
     } else if (check.builtin === "verification") {
       others.set(check.id, checkVerification(state, check.id, facts.needed));
     } else if (check.builtin === "spec-format") {
-      others.set(check.id, checkSpecFormat(root, state.id, check.id));
+      others.set(
+        check.id,
+        checkSpecFormat(
+          root,
+          state.id,
+          check.id,
+          designWork,
+          designWork
+            ? (declared) => checkDeclaredEntrances(root, state.id, declared)
+            : undefined,
+        ),
+      );
+    } else if (check.builtin === "conventions") {
+      others.set(check.id, checkConventions(root, state, check.id, designWork));
+    } else if (check.builtin === "design-format") {
+      others.set(check.id, checkDesign(root, state, check.id));
+    } else if (check.builtin === "declared-changes") {
+      others.set(
+        check.id,
+        checkDeclaredChanges(
+          root,
+          state,
+          check.id,
+          changedFilesOf(root, state).changedFiles,
+        ),
+      );
     } else if (check.builtin === "criteria-tests") {
       others.set(
         check.id,
@@ -506,7 +646,14 @@ function runChecks(
   const approval =
     gate === undefined
       ? null
-      : checkApproval(state, gate.id, documents, ready, held);
+      : checkApproval(
+          state,
+          gate.id,
+          documents,
+          ready,
+          held,
+          stageId === DESIGN_STAGE,
+        );
   const asks = approval?.status === "none" || approval?.status === "changed";
   return {
     runs: checks.flatMap(
@@ -519,7 +666,7 @@ function runChecks(
 
 export function approve(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
-  const { stage, checks } = resolveStage(root, openStage(state));
+  const { stage, checks } = resolveStage(root, openStage(state), state);
   if (!uses(checks, "approval")) {
     throw new EngineError(
       "approval-not-needed",
@@ -530,7 +677,7 @@ export function approve(root: string, work: string | undefined) {
   return withWorkLock(root, state.id, () => {
     const { state: fresh, nextSeq } = readWork(root, state.id);
     const request = fresh.approvalRequest;
-    const documents = hashDocuments(root, state.id);
+    const documents = approvalDocuments(root, fresh);
     const result = {
       work: { id: state.id, title: state.title },
       stage: { id: stage.id, title: stage.title },
@@ -652,9 +799,18 @@ function explainFailure(failed: CheckRun[]): string {
 
 export function report(root: string, work: string | undefined) {
   const { state, nextSeq } = resolveWork(root, work);
-  const { stage, checks } = resolveStage(root, openStage(state));
-  const { runs, request } = runChecks(root, state, checks);
+  const { stage, checks } = resolveStage(root, openStage(state), state);
+  const { runs, request: asked } = runChecks(root, state, stage.id, checks);
   const passed = runs.every((run) => run.passed);
+  const specPassed = runs.some(
+    (run) => "builtin" in run && run.builtin === "spec-format" && run.passed,
+  );
+  // 고친 "바뀌는 곳"이 설계의 조건에 걸리는데 설계 문서가 없으면 설계 단계를 다시 연다. 이때는 승인을 요청하지 않는다.
+  // 설계 문서를 쓴 뒤 설계 단계에서 함께 승인받는다.
+  const reopen = passed ? null : planReopen(root, state, stage.id, specPassed);
+  const request = reopen === null ? asked : null;
+  // 요구사항 단계를 통과하고 설계의 조건에 걸리지 않으면 설계 단계를 건너뛴다.
+  const skip = passed ? planSkip(root, state, stage.id) : null;
   // 승인 전에 문서를 고쳤을 때 앞의 요청과 비교하려고 요청한 문서의 요약을 함께 쓴다.
   const requested = request === null ? null : summarizeSpec(root, state.id);
   const records = withWorkLock(root, state.id, () => {
@@ -698,6 +854,26 @@ export function report(root: string, work: string | undefined) {
         snapshot: requested === null ? null : snapshotSpec(requested),
       });
     }
+    if (reopen !== null) {
+      appendEvent(root, state.id, {
+        seq: nextSeq + 1,
+        at: new Date().toISOString(),
+        type: "stage-reopened",
+        stage: stage.id,
+        target: DESIGN_STAGE,
+        reason: reopen.reason,
+        conditions: reopen.conditions.map((item) => item.id),
+      });
+    }
+    if (skip !== null) {
+      appendEvent(root, state.id, {
+        seq: nextSeq + 1,
+        at: new Date().toISOString(),
+        type: "stage-skipped",
+        stage: DESIGN_STAGE,
+        reason: skip,
+      });
+    }
     return written;
   });
 
@@ -716,6 +892,16 @@ export function report(root: string, work: string | undefined) {
           }),
     })),
   };
+  if (reopen !== null) {
+    return {
+      ...result,
+      waitingFor: null,
+      review: null,
+      nextStage: DESIGN_STAGE,
+      reopened: { stage: DESIGN_STAGE, ...reopen },
+      next: `엔진이 설계 단계를 다시 열었다. ${reopen.reason} b58 next를 실행해 설계 단계의 지시문을 받는다. 설계 문서를 쓰고 승인받은 뒤에 이 단계로 돌아온다.`,
+    };
+  }
   if (!passed) {
     const approval = runs.find(
       (run) => "builtin" in run && run.builtin === "approval",
@@ -749,11 +935,16 @@ export function report(root: string, work: string | undefined) {
     waitingFor: null,
     review: null,
     nextStage: following,
+    ...(skip === null
+      ? {}
+      : { skipped: { stage: DESIGN_STAGE, reason: skip } }),
     ...(following === null ? { summary: describeCompletion(root, after) } : {}),
     next:
       following === null
         ? "작업의 모든 단계가 끝났다. summary를 사용자에게 보고한다."
-        : "b58 next를 실행해 다음 단계의 지시문을 받는다.",
+        : skip === null
+          ? "b58 next를 실행해 다음 단계의 지시문을 받는다."
+          : `엔진이 설계 단계를 건너뛰었다. ${skip} b58 next를 실행해 다음 단계의 지시문을 받는다.`,
   };
 }
 
@@ -837,6 +1028,8 @@ export function status(root: string, work: string | undefined) {
     const approval = state.approval ?? null;
     delete state.requests;
     delete state.passedReports;
+    // 시작할 때의 프로젝트 상태는 개발 뒤에 비교할 때만 쓴다.
+    delete state.project;
     return {
       ...state,
       approval:

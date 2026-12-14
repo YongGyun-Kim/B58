@@ -12,6 +12,10 @@ import { join } from "node:path";
 
 export const CLI = join(import.meta.dir, "..", "core", "engine", "cli.ts");
 
+const FAKE_DIR = ".fake";
+export const FAKE_LINT_FILE = `${FAKE_DIR}/lint.mjs`;
+export const FAKE_TEST_FILE = `${FAKE_DIR}/test.mjs`;
+
 const FAKE_LINT = `import { existsSync } from "node:fs";
 const failing = existsSync("lint-fails");
 console.log(JSON.stringify({ ok: !failing, failing: failing ? ["a.ts"] : [] }));
@@ -74,12 +78,14 @@ export function makeEmptyProject(): string {
 }
 
 // lint와 테스트 명령을 .b58/config.json에 적고, STORIES의 자동 테스트 기준을 이름에 쓴 테스트 파일을 둔다.
+// 가짜 검사 명령은 점으로 시작하는 폴더에 둔다. 엔진이 제품 코드로 세지 않아서 빈 프로젝트로 시작한다.
 export function makeProject(): string {
   const project = mkdtempSync(join(tmpdir(), "b58-test-"));
-  writeFileSync(join(project, "fake-lint.mjs"), FAKE_LINT);
-  writeFileSync(join(project, "fake-test.mjs"), FAKE_TEST);
-  useCommand(project, "lint", [process.execPath, "fake-lint.mjs"]);
-  useCommand(project, "test", [process.execPath, "fake-test.mjs"]);
+  mkdirSync(join(project, FAKE_DIR));
+  writeFileSync(join(project, FAKE_LINT_FILE), FAKE_LINT);
+  writeFileSync(join(project, FAKE_TEST_FILE), FAKE_TEST);
+  useCommand(project, "lint", [process.execPath, FAKE_LINT_FILE]);
+  useCommand(project, "test", [process.execPath, FAKE_TEST_FILE]);
   mkdirSync(join(project, "tests"));
   writeFileSync(join(project, "tests", "login.test.ts"), LOGIN_TESTS);
   return project;
@@ -110,6 +116,12 @@ export const REQUIREMENTS = `# 로그인
 ## 범위 밖
 
 - 소셜 로그인
+
+## 바뀌는 곳
+
+- 입구: 없음
+- 데이터: 없음
+- 의존성: 없음
 
 ## 결정
 
@@ -158,6 +170,12 @@ export const SMALL_REQUIREMENTS = `# 로그인
 ## 범위 밖
 
 - 소셜 로그인
+
+## 바뀌는 곳
+
+- 입구: 없음
+- 데이터: 없음
+- 의존성: 없음
 
 ## 결정
 
@@ -208,6 +226,31 @@ export const RUN_STORIES = STORIES.replace(
 );
 
 const SPEC_SESSION = "session-spec";
+
+// 근거 파일로 tsconfig.json과 src/app/page.tsx를 가리키는 컨벤션 문서다. 두 파일이 있는 프로젝트에 쓴다.
+export const CONVENTIONS = `# 컨벤션
+
+## 스택
+
+- CV1. TypeScript로 쓴다. 근거: \`tsconfig.json\`
+
+## 폴더와 파일
+
+- CV2. 화면은 src/app 아래에 Next.js 앱 라우터의 page 파일로 둔다. 근거: \`src/app/page.tsx\`
+
+## 코드
+
+없음
+
+## 테스트
+
+없음
+`;
+
+export function writeConventions(project: string, text = CONVENTIONS): void {
+  mkdirSync(join(project, "docs"), { recursive: true });
+  writeFileSync(join(project, "docs", "conventions.md"), text);
+}
 
 export function writeSpec(
   project: string,

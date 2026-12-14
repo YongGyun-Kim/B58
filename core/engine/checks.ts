@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { ConventionsRun } from "./conventions.ts";
 import type { CheckDefinition, CommandCheck } from "./definitions.ts";
+import type { DeclaredChangesRun, DesignFormatRun } from "./design.ts";
 import { addedLines } from "./git.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
 import type { FeatureMapRun } from "./features.ts";
@@ -16,6 +18,7 @@ import {
   checkSpec,
   sameDocuments,
   type Criterion,
+  type Declaration,
   type Problem,
 } from "./spec.ts";
 
@@ -31,6 +34,7 @@ const PROBLEM_SUMMARY_LIMIT = 20;
 // 요약으로 비교하지 못한 변경이 있을 때의 안내다. 에이전트가 "그대로"라고 말하지 않게 한다.
 const UNLISTED_GUIDE =
   "changes.unlisted가 true면 목록에 없는 변경이 있을 수 있다. 그대로라고 쓰지 않고 changes.documents의 문서를 읽어 바뀐 부분을 직접 찾아 보여 준다.";
+const ASK_FOR_DESIGN_APPROVAL = `출력의 review.design과 설계 문서를 설계 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes에 요구사항 문서에서 바뀐 것이 있으면 먼저 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
 const ASK_FOR_APPROVAL = `출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. ${UNLISTED_GUIDE} 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
 const ASK_FOR_REAPPROVAL = `출력의 review.changes에 있는, 승인한 문서에서 바뀐 것을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. ${UNLISTED_GUIDE} changes가 null이면 review의 문서 전체 요약을 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
 const MISSING_TEST_COMMAND = `${AUTOMATED_TEST}로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.`;
@@ -152,7 +156,10 @@ export type CheckRun =
   | SpecFormatRun
   | ApprovalRun
   | CriteriaTestsRun
-  | FeatureMapRun;
+  | FeatureMapRun
+  | ConventionsRun
+  | DesignFormatRun
+  | DeclaredChangesRun;
 
 export type CommandPlan =
   | { id: string; title: string; command: string[] }
@@ -397,12 +404,20 @@ export function checkVerification(
   };
 }
 
+// declarationRequired가 참이면 "바뀌는 곳"이 없을 때 문제로 본다. checkDeclared는 "바뀌는 곳"이 가리키는 입구를 본다.
 export function checkSpecFormat(
   root: string,
   work: string,
   id: string,
+  declarationRequired = false,
+  checkDeclared: (declared: Declaration) => Problem[] = () => [],
 ): SpecFormatRun {
-  const { documents, problems, notChecked } = checkSpec(root, work);
+  const checked = checkSpec(root, work, declarationRequired);
+  const { documents, notChecked, declared } = checked;
+  const problems = [
+    ...checked.problems,
+    ...(declared === null ? [] : checkDeclared(declared)),
+  ].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
   const passed = problems.length === 0;
   return {
     id,
@@ -444,6 +459,7 @@ function explainApproval(
   state: WorkState,
   status: ApprovalStatus,
   ready: boolean,
+  designStage: boolean,
 ): Pick<ApprovalRun, "reason" | "next"> {
   if (status === "approved") {
     return { reason: "사용자가 이 문서를 승인했다.", next: "" };
@@ -454,7 +470,11 @@ function explainApproval(
       next: "실패한 다른 검사의 문제를 먼저 고친다.",
     };
   }
-  const ask = state.approval === null ? ASK_FOR_APPROVAL : ASK_FOR_REAPPROVAL;
+  const ask = designStage
+    ? ASK_FOR_DESIGN_APPROVAL
+    : state.approval === null
+      ? ASK_FOR_APPROVAL
+      : ASK_FOR_REAPPROVAL;
   if (status === "waiting") {
     return { reason: "사용자의 승인을 기다리고 있다.", next: ask };
   }
@@ -467,16 +487,17 @@ function explainApproval(
   };
 }
 
-// held는 승인을 받을 때까지 실행하지 않은 검사의 ID다.
+// held는 승인을 받을 때까지 실행하지 않은 검사의 ID다. designStage가 참이면 설계 단계 지시문대로 승인을 요청하게 한다.
 export function checkApproval(
   state: WorkState,
   id: string,
   documents: DocumentRef[],
   ready: boolean,
   held: string[],
+  designStage = false,
 ): ApprovalRun {
   const status = approvalStatus(state, documents);
-  const explained = explainApproval(state, status, ready);
+  const explained = explainApproval(state, status, ready, designStage);
   const heldNote =
     held.length > 0
       ? ` 승인을 받을 때까지 이 단계의 검사 ${list(held)}를 실행하지 않았다.`
@@ -677,13 +698,27 @@ export function summarizeOutput(run: CheckRun): unknown {
     const { reason, next, problems } = run;
     return { reason, next, problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT) };
   }
-  if ("builtin" in run && run.builtin === "feature-map") {
+  if (
+    "builtin" in run &&
+    (run.builtin === "feature-map" ||
+      run.builtin === "conventions" ||
+      run.builtin === "design-format")
+  ) {
     const { reason, next, problems } = run;
     return {
       reason,
       next,
       problemCount: problems.length,
       problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT),
+    };
+  }
+  if ("builtin" in run && run.builtin === "declared-changes") {
+    const { reason, next, problems, notChecked } = run;
+    return {
+      reason,
+      next,
+      problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT),
+      notChecked,
     };
   }
   if ("builtin" in run) {

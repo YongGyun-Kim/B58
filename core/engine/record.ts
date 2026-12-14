@@ -46,6 +46,17 @@ export type CheckRecord = {
   reason?: string;
 };
 
+// 작업을 시작할 때 프로젝트의 상태다. 개발 뒤에 새 의존성, 새 실행 파일, 컨벤션 문서의 변경을 이것과 비교한다.
+// dependencies는 package.json의 dependencies에 있던 이름이다. package.json을 읽지 못했으면 null이다.
+// conventions는 docs/conventions.md의 SHA-256이다. 파일이 없었으면 null이다.
+export type ProjectSnapshot = {
+  dependencies: string[] | null;
+  bin: string[];
+  exports: string[];
+  productCode: boolean;
+  conventions: string | null;
+};
+
 export type WorkStarted = {
   seq: number;
   at: string;
@@ -56,6 +67,7 @@ export type WorkStarted = {
   engine: string;
   base: string | null;
   dirty: string[] | null;
+  project: ProjectSnapshot | null;
 };
 
 export type StageReported = {
@@ -103,6 +115,27 @@ export type StageApproved = {
   snapshot: SpecSnapshot | null;
 };
 
+// 엔진이 단계를 건너뛰었다. 설계 단계의 조건에 걸리지 않은 작업이다.
+export type StageSkipped = {
+  seq: number;
+  at: string;
+  type: "stage-skipped";
+  stage: string;
+  reason: string;
+};
+
+// 엔진이 지난 단계를 다시 열었다. 고친 "바뀌는 곳"이 설계의 조건에 걸리는데 설계 문서가 없는 작업이다.
+// stage는 그때의 단계이고 target은 다시 연 단계다.
+export type StageReopened = {
+  seq: number;
+  at: string;
+  type: "stage-reopened";
+  stage: string;
+  target: string;
+  reason: string;
+  conditions: number[];
+};
+
 export type WorkCancelled = {
   seq: number;
   at: string;
@@ -120,9 +153,12 @@ export type WorkEvent =
   | VerificationRecorded
   | ApprovalRequested
   | StageApproved
+  | StageSkipped
+  | StageReopened
   | WorkCancelled;
 
-export type StageStatus = "pending" | "active" | "completed" | "cancelled";
+export type StageStatus =
+  "pending" | "active" | "completed" | "skipped" | "cancelled";
 
 export type Verification = Omit<VerificationRecorded, "seq" | "type" | "agent">;
 
@@ -169,6 +205,18 @@ export type WorkState = {
     origin: PromptOrigin;
     snapshot: SpecSnapshot | null;
   } | null;
+  // 작업을 시작할 때 프로젝트의 상태다. 이전 엔진이 쓴 기록에는 없어서 null이다.
+  project: ProjectSnapshot | null;
+  // 엔진이 건너뛴 단계와 이유다.
+  skipped: { stage: string; at: string; reason: string }[];
+  // 엔진이 다시 연 단계다. from은 그때의 단계다.
+  reopened: {
+    stage: string;
+    from: string;
+    at: string;
+    reason: string;
+    conditions: number[];
+  }[];
   // 사용자가 그만두라고 해서 닫은 작업이면 그 기록이다. 끝난 작업과 그만둔 작업은 모두 current가 null이고, 이 칸으로 구별한다.
   cancelled: {
     at: string;
@@ -274,6 +322,24 @@ function isDocumentRef(value: unknown): value is DocumentRef {
   );
 }
 
+function isProjectSnapshot(value: unknown): value is ProjectSnapshot {
+  return (
+    isRecord(value) &&
+    (isStringArray(value.dependencies) || value.dependencies === null) &&
+    isStringArray(value.bin) &&
+    isStringArray(value.exports) &&
+    typeof value.productCode === "boolean" &&
+    (typeof value.conventions === "string" || value.conventions === null)
+  );
+}
+
+function isConditionList(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => Number.isInteger(item) && item >= 1 && item <= 4)
+  );
+}
+
 function isDocumentList(value: unknown): value is DocumentRef[] {
   return Array.isArray(value) && value.length > 0 && value.every(isDocumentRef);
 }
@@ -296,6 +362,8 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
     // 이전 버전의 엔진이 쓴 사건에는 base와 dirty가 없다. base는 null로, dirty는 빈 목록으로 읽는다.
     const base = data.base ?? null;
     const dirty = data.dirty === undefined ? [] : data.dirty;
+    // 설계 단계가 없던 엔진이 쓴 사건에는 project가 없다. null로 읽는다.
+    const project = data.project ?? null;
     if (
       typeof work === "string" &&
       typeof title === "string" &&
@@ -303,10 +371,22 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       stages.length > 0 &&
       typeof engine === "string" &&
       (typeof base === "string" || base === null) &&
-      (isStringArray(dirty) || dirty === null)
+      (isStringArray(dirty) || dirty === null) &&
+      (project === null || isProjectSnapshot(project))
     ) {
       const type = "work-started";
-      return { seq, at, type, work, title, stages, engine, base, dirty };
+      return {
+        seq,
+        at,
+        type,
+        work,
+        title,
+        stages,
+        engine,
+        base,
+        dirty,
+        project,
+      };
     }
   }
   if (data.type === "stage-reported") {
@@ -394,6 +474,24 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       };
     }
   }
+  if (data.type === "stage-skipped") {
+    const { stage, reason } = data;
+    if (typeof stage === "string" && typeof reason === "string") {
+      return { seq, at, type: "stage-skipped", stage, reason };
+    }
+  }
+  if (data.type === "stage-reopened") {
+    const { stage, target, reason, conditions } = data;
+    if (
+      typeof stage === "string" &&
+      typeof target === "string" &&
+      typeof reason === "string" &&
+      isConditionList(conditions)
+    ) {
+      const type = "stage-reopened";
+      return { seq, at, type, stage, target, reason, conditions };
+    }
+  }
   if (data.type === "work-cancelled") {
     const { stage, reason, session, prompt, origin } = data;
     if (
@@ -437,6 +535,9 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     approvalRequest: null,
     requests: [],
     approval: null,
+    project: first.project,
+    skipped: [],
+    reopened: [],
     cancelled: null,
   };
   const verificationChecks = builtinCheckIds("verification");
@@ -451,6 +552,37 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       const stopped = state.stages.find((item) => item.id === stage);
       if (stopped !== undefined) stopped.status = "cancelled";
       state.current = null;
+      continue;
+    }
+    if (event.type === "stage-skipped") {
+      const { at, stage, reason } = event;
+      state.skipped.push({ stage, at, reason });
+      advance(file, state, stage, at, "skipped");
+      continue;
+    }
+    if (event.type === "stage-reopened") {
+      const { at, stage, target, reason, conditions } = event;
+      const from = state.stages.findIndex((item) => item.id === stage);
+      const to = state.stages.findIndex((item) => item.id === target);
+      if (to === -1 || to >= from) {
+        throw corrupt(
+          file,
+          `${event.seq}번째 사건이 다시 열 수 없는 단계를 가리킨다.`,
+        );
+      }
+      state.stages.forEach((item, index) => {
+        if (index < to || index > from) return;
+        item.status = index === to ? "active" : "pending";
+        item.completedAt = null;
+      });
+      state.current = target;
+      state.reopened.push({
+        stage: target,
+        from: stage,
+        at,
+        reason,
+        conditions,
+      });
       continue;
     }
     if (event.type === "verification-recorded") {
@@ -494,22 +626,33 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     state.passedReports.push(report);
     // 승인은 다음 단계로 이어진다. 개발 단계와 검증 단계도 승인받은 문서인지 확인한다.
     state.approvalRequest = null;
-    const index = state.stages.findIndex((item) => item.id === stage);
-    const done = state.stages[index];
-    if (done === undefined)
-      throw corrupt(file, `단계 목록에 없는 단계다: ${stage}`);
-    done.status = "completed";
-    done.completedAt = at;
-    const following = state.stages[index + 1];
-    if (following === undefined) {
-      state.current = null;
-      state.completedAt = at;
-    } else {
-      following.status = "active";
-      state.current = following.id;
-    }
+    advance(file, state, stage, at, "completed");
   }
   return state;
+}
+
+// stage를 끝내고 다음 단계로 넘어간다. 다음 단계가 없으면 작업이 끝난다.
+function advance(
+  file: string,
+  state: WorkState,
+  stage: string,
+  at: string,
+  status: "completed" | "skipped",
+): void {
+  const index = state.stages.findIndex((item) => item.id === stage);
+  const done = state.stages[index];
+  if (done === undefined)
+    throw corrupt(file, `단계 목록에 없는 단계다: ${stage}`);
+  done.status = status;
+  done.completedAt = at;
+  const following = state.stages[index + 1];
+  if (following === undefined) {
+    state.current = null;
+    state.completedAt = at;
+  } else {
+    following.status = "active";
+    state.current = following.id;
+  }
 }
 
 export function readWork(

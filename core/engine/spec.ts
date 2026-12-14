@@ -11,15 +11,38 @@ export const USER_CHECK = "사용자 확인";
 export const WEAK_BASIS = "시작값";
 
 const GLOSSARY_FILE = "docs/glossary.yaml";
+export const CHANGES_SECTION = "바뀌는 곳";
 const SECTIONS = [
   "목적",
   "용어",
   "요구사항",
   "범위 밖",
+  CHANGES_SECTION,
   "결정",
   "가정",
   "미정",
 ];
+// "바뀌는 곳"의 세 줄이다. 엔진이 이 줄로 설계 단계를 열지 정한다.
+const ENTRANCES_FIELD = "입구";
+const DATA_FIELD = "데이터";
+const DEPENDENCIES_FIELD = "의존성";
+const CHANGE_FIELDS = [ENTRANCES_FIELD, DATA_FIELD, DEPENDENCIES_FIELD];
+export const ENTRANCE_TYPES = [
+  "화면",
+  "대화상자",
+  "API",
+  "실행 파일",
+  "공개 입구",
+] as const;
+const EXISTING_ENTRANCE = /^바꿈\s+(\S+)$/;
+const NEW_ENTRANCE = new RegExp(
+  `^새\\s+(${ENTRANCE_TYPES.join("|")})\\s+(\\S+)$`,
+);
+// 기능 지도의 파일 이름에서 .md를 뺀 것이다. 영문 소문자, 숫자, 하이픈만 쓴다.
+export const MAP_NAME = /^[a-z0-9][a-z0-9-]*$/;
+const PATH_LIKE = /\/|\.[A-Za-z0-9]+$/;
+const ENTRANCE_EXAMPLE =
+  '"- 입구: 바꿈 settings, 새 화면 /orders/new"처럼 기존 입구는 "바꿈 <지도 이름>"이나 "바꿈 <입구 파일의 경로>"로, 새 입구는 "새 <화면|대화상자|API|실행 파일|공개 입구> <이름>"으로 쓰고 쉼표로 나눈다';
 const FUNCTIONAL = "기능 요구사항";
 const NON_FUNCTIONAL = "비기능 요구사항";
 const SIZES: Size[] = ["작음", "보통"];
@@ -145,6 +168,7 @@ const NOT_CHECKED = [
   "수치가 있는 요구사항에 경계값을 쓴 인수 기준이 있는지는 검사하지 않는다. 사람이나 모델이 판단한다.",
   "문장 규칙 S1, S2, S3, S4, S6, V4, N4, A3, C2, C3, C4는 검사하지 않는다. 사람이나 모델이 판단한다.",
   "여러 독자의 해석이 같은지는 검사하지 않는다.",
+  '"바뀌는 곳"이 실제 변경과 맞는지는 형식 검사가 보지 않는다. 개발 단계와 검증 단계의 declared-changes 검사가 본다.',
 ];
 
 export type Size = "작음" | "보통";
@@ -160,6 +184,23 @@ export type SpecResult = {
   documents: DocumentRef[];
   problems: Problem[];
   notChecked: string[];
+  declared: Declaration | null;
+};
+
+export type EntranceType = (typeof ENTRANCE_TYPES)[number];
+
+// "바뀌는 곳"의 입구 항목이다. 기존 입구는 지도 이름이나 입구 파일의 경로(ref)로, 새 입구는 종류와 이름으로 적는다.
+export type Entrance =
+  | { kind: "existing"; ref: string }
+  | { kind: "new"; type: EntranceType; name: string };
+
+// 요구사항 문서의 "바뀌는 곳"이다. 없음이면 목록이 비어 있다. lines는 문서에 적힌 값 그대로다.
+export type Declaration = {
+  entrances: Entrance[];
+  data: string[];
+  dependencies: string[];
+  lines: { entrances: string; data: string; dependencies: string };
+  fieldLines: { entrances: number; data: number; dependencies: number };
 };
 
 export type Criterion = {
@@ -210,12 +251,13 @@ export type SpecSummary = {
   terms: string[];
   stories: Story[];
   blocks: Block[];
+  declared: Declaration | null;
 };
 
-type Line = { number: number; text: string };
-type Section = { title: string; line: number; body: Line[] };
-type Field = { value: string; line: number; items: Line[] };
-type Report = (line: number, rule: string, message: string) => void;
+export type Line = { number: number; text: string };
+export type Section = { title: string; line: number; body: Line[] };
+export type Field = { value: string; line: number; items: Line[] };
+export type Report = (line: number, rule: string, message: string) => void;
 type Avoided = { word: string; term: string; pattern: RegExp };
 type Sentence = { line: number; text: string };
 type Item = { id: string; line: number; text: string; nested: Line[] };
@@ -230,26 +272,42 @@ type Requirements = Omit<
   blockCriteria: Criterion[];
 };
 
+// 설계 문서와 계약 문서는 설계 단계가 있는 작업만 쓴다. 이전 작업의 폴더에는 없어서 해시 목록이 그대로다.
 export function documentPaths(work: string): {
   requirements: string;
   stories: string;
+  design: string;
+  contract: string;
 } {
   const dir = `${WORK_DOCS_DIR}/${work}`;
   return {
     requirements: `${dir}/requirements.md`,
     stories: `${dir}/stories.md`,
+    design: `${dir}/design.md`,
+    contract: `${dir}/contract.md`,
   };
 }
 
-export function hashDocuments(root: string, work: string): DocumentRef[] {
-  return Object.values(documentPaths(work))
-    .filter((path) => existsSync(join(root, path)))
-    .map((path) => ({
-      path,
-      sha256: createHash("sha256")
-        .update(readFileSync(join(root, path)))
-        .digest("hex"),
-    }));
+export function hashFile(root: string, path: string): string | null {
+  try {
+    return createHash("sha256")
+      .update(readFileSync(join(root, path)))
+      .digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+// extra는 작업 폴더 밖에 있지만 승인에 묶는 문서다. 설계 단계가 있는 작업은 컨벤션 문서를 넣는다.
+export function hashDocuments(
+  root: string,
+  work: string,
+  extra: string[] = [],
+): DocumentRef[] {
+  return [...Object.values(documentPaths(work)), ...extra].flatMap((path) => {
+    const sha256 = existsSync(join(root, path)) ? hashFile(root, path) : null;
+    return sha256 === null ? [] : [{ path, sha256 }];
+  });
 }
 
 export function sameDocuments(a: DocumentRef[], b: DocumentRef[]): boolean {
@@ -261,7 +319,7 @@ export function sameDocuments(a: DocumentRef[], b: DocumentRef[]): boolean {
   return a.length > 0 && key(a) === key(b);
 }
 
-function readLines(file: string): Line[] {
+export function readLines(file: string): Line[] {
   const lines: Line[] = [];
   let fenced = false;
   readFileSync(file, "utf8")
@@ -281,13 +339,13 @@ function readLines(file: string): Line[] {
   return lines;
 }
 
-function headingOf(line: Line): { level: number; title: string } | null {
+export function headingOf(line: Line): { level: number; title: string } | null {
   const match = HEADING.exec(line.text);
   if (match === null) return null;
   return { level: (match[1] ?? "").length, title: match[2] ?? "" };
 }
 
-function split(
+export function split(
   lines: Line[],
   level: number,
 ): { head: Line[]; sections: Section[] } {
@@ -305,11 +363,11 @@ function split(
   return { head, sections };
 }
 
-function isBlank(lines: Line[]): boolean {
+export function isBlank(lines: Line[]): boolean {
   return lines.every((line) => line.text.trim() === "");
 }
 
-function topItems(lines: Line[]): Line[] {
+export function topItems(lines: Line[]): Line[] {
   return lines.flatMap((line) => {
     const match = TOP_ITEM.exec(line.text);
     return match === null
@@ -328,7 +386,7 @@ function dedent(lines: Line[]): Line[] {
   }));
 }
 
-function parseFields(lines: Line[]): Map<string, Field> {
+export function parseFields(lines: Line[]): Map<string, Field> {
   const fields = new Map<string, Field>();
   let last: Field | null = null;
   for (const line of lines) {
@@ -347,11 +405,11 @@ function parseFields(lines: Line[]): Map<string, Field> {
   return fields;
 }
 
-function isFilled(field: Field | undefined): field is Field {
+export function isFilled(field: Field | undefined): field is Field {
   return field !== undefined && (field.value !== "" || field.items.length > 0);
 }
 
-function fieldText(field: Field | undefined): string {
+export function fieldText(field: Field | undefined): string {
   if (field === undefined) return "";
   return [field.value, ...field.items.map((item) => item.text)]
     .filter((text) => text !== "")
@@ -409,7 +467,7 @@ function lint(sentences: Sentence[], avoided: Avoided[], report: Report): void {
   }
 }
 
-function reportDuplicates(
+export function reportDuplicates(
   ids: { id: string; line: number }[],
   report: Report,
 ): void {
@@ -800,9 +858,11 @@ function readHead(head: Line[], report: Report): Size | null {
   return size;
 }
 
+// optional의 섹션은 없어도 문제로 보지 않는다. 설계 단계가 없던 엔진으로 시작한 작업의 "바뀌는 곳"이 그렇다.
 function checkSections(
   sections: Section[],
   report: Report,
+  optional: string[],
 ): Map<string, Section> {
   const byTitle = new Map<string, Section>();
   for (const section of sections) {
@@ -822,13 +882,17 @@ function checkSections(
       byTitle.set(section.title, section);
     }
   }
+  const listed = SECTIONS.filter(
+    (name) => !optional.includes(name) || byTitle.has(name),
+  ).join(", ");
   for (const name of SECTIONS) {
     const section = byTitle.get(name);
     if (section === undefined) {
+      if (optional.includes(name)) continue;
       report(
         1,
         "섹션",
-        `"## ${name}" 섹션이 없다. 섹션은 ${SECTIONS.join(", ")}의 순서로 모두 쓴다. 내용이 없으면 "없음"을 쓴다.`,
+        `"## ${name}" 섹션이 없다. 섹션은 ${listed}의 순서로 모두 쓴다. 내용이 없으면 "없음"을 쓴다.`,
       );
     } else if (isBlank(section.body)) {
       report(
@@ -849,22 +913,153 @@ function checkSections(
     report(
       byTitle.get(misplaced)?.line ?? 1,
       "섹션",
-      `섹션의 순서가 다르다. ${SECTIONS.join(", ")}의 순서로 쓴다.`,
+      `섹션의 순서가 다르다. ${listed}의 순서로 쓴다.`,
     );
   }
   return byTitle;
+}
+
+// 쉼표로 나눈 값이다. "없음"이면 빈 목록이다.
+function listValue(value: string): string[] {
+  if (EMPTY_MARK.test(value.trim())) return [];
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item !== "");
+}
+
+function readEntrance(
+  item: string,
+  line: number,
+  report: Report,
+): Entrance | null {
+  const existing = EXISTING_ENTRANCE.exec(item);
+  if (existing !== null) {
+    const ref = existing[1] ?? "";
+    if (!MAP_NAME.test(ref) && !PATH_LIKE.test(ref)) {
+      report(
+        line,
+        CHANGES_SECTION,
+        `바꾸는 기존 입구는 docs/features/의 지도 이름(영문 소문자, 숫자, 하이픈)이나 입구 파일의 경로로 쓴다: "${ref}".`,
+      );
+      return null;
+    }
+    return { kind: "existing", ref };
+  }
+  const created = NEW_ENTRANCE.exec(item);
+  if (created === null) {
+    report(
+      line,
+      CHANGES_SECTION,
+      `"${ENTRANCES_FIELD}"의 항목을 읽지 못했다: "${item}". ${ENTRANCE_EXAMPLE}. 바꾸는 입구가 없으면 "- ${ENTRANCES_FIELD}: 없음"을 쓴다.`,
+    );
+    return null;
+  }
+  const type = ENTRANCE_TYPES.find((value) => value === created[1]) ?? "화면";
+  const name = created[2] ?? "";
+  if ((type === "화면" || type === "API") && !name.startsWith("/")) {
+    report(
+      line,
+      CHANGES_SECTION,
+      `새 ${type}의 이름은 "/"로 시작하는 주소로 쓴다: "${name}". 예: "새 ${type} ${type === "API" ? "/api/orders" : "/orders/new"}"`,
+    );
+    return null;
+  }
+  if (type === "대화상자" && !MAP_NAME.test(name)) {
+    report(
+      line,
+      CHANGES_SECTION,
+      `새 대화상자의 이름은 "<여는 화면의 지도 이름>-<대화상자 이름>"을 영문 소문자, 숫자, 하이픈으로 쓴다: "${name}". 예: "새 대화상자 settings-delete-confirm"`,
+    );
+    return null;
+  }
+  return { kind: "new", type, name };
+}
+
+// "바뀌는 곳"의 세 줄을 읽는다. 줄이 빠지거나 형식이 틀리면 알리고, 읽은 만큼 돌려준다.
+function readDeclaration(section: Section, report: Report): Declaration {
+  const fields = parseFields(section.body);
+  const declared: Declaration = {
+    entrances: [],
+    data: [],
+    dependencies: [],
+    lines: { entrances: "", data: "", dependencies: "" },
+    fieldLines: {
+      entrances: fields.get(ENTRANCES_FIELD)?.line ?? section.line,
+      data: fields.get(DATA_FIELD)?.line ?? section.line,
+      dependencies: fields.get(DEPENDENCIES_FIELD)?.line ?? section.line,
+    },
+  };
+  for (const line of section.body) {
+    const text = line.text.trim();
+    if (text === "") continue;
+    const top = TOP_ITEM.exec(line.text);
+    const name = (FIELD.exec(top?.[1] ?? "")?.[1] ?? "").trim();
+    if (top === null || !CHANGE_FIELDS.includes(name)) {
+      report(
+        line.number,
+        CHANGES_SECTION,
+        `"${CHANGES_SECTION}"에는 "- ${ENTRANCES_FIELD}:", "- ${DATA_FIELD}:", "- ${DEPENDENCIES_FIELD}:" 세 줄만 쓴다. 값은 같은 줄에 쓰고, 여러 개면 쉼표로 나눈다.`,
+      );
+    }
+  }
+  for (const name of CHANGE_FIELDS) {
+    const field = fields.get(name);
+    if (field === undefined || field.value === "") {
+      report(
+        field?.line ?? section.line,
+        CHANGES_SECTION,
+        `"${CHANGES_SECTION}"에 "- ${name}:" 줄이 없거나 같은 줄에 값이 없다. ${name === ENTRANCES_FIELD ? "바꾸는 입구" : name === DATA_FIELD ? "모양이 바뀌는 데이터" : "새 의존성"}가 없으면 "- ${name}: 없음"을 쓴다.`,
+      );
+    }
+  }
+  const entrances = fields.get(ENTRANCES_FIELD);
+  if (entrances !== undefined && entrances.value !== "") {
+    declared.lines.entrances = entrances.value;
+    const seen = new Set<string>();
+    for (const item of listValue(entrances.value.replaceAll("`", ""))) {
+      if (seen.has(item)) {
+        report(
+          entrances.line,
+          CHANGES_SECTION,
+          `"${ENTRANCES_FIELD}"에 같은 항목이 두 번 나온다: "${item}".`,
+        );
+        continue;
+      }
+      seen.add(item);
+      const entrance = readEntrance(item, entrances.line, report);
+      if (entrance !== null) declared.entrances.push(entrance);
+    }
+  }
+  const data = fields.get(DATA_FIELD);
+  if (data !== undefined) {
+    declared.lines.data = data.value;
+    declared.data = listValue(data.value);
+  }
+  const dependencies = fields.get(DEPENDENCIES_FIELD);
+  if (dependencies !== undefined) {
+    declared.lines.dependencies = dependencies.value;
+    declared.dependencies = listValue(dependencies.value.replaceAll("`", ""));
+  }
+  return declared;
 }
 
 function readRequirements(
   lines: Line[],
   avoided: Avoided[],
   report: Report,
+  declarationRequired: boolean,
 ): Requirements {
   const ids: { id: string; line: number }[] = [];
   const sentences: Sentence[] = [];
   const { head, sections } = split(lines, 2);
   const size = readHead(head, report);
-  const byTitle = checkSections(sections, report);
+  const byTitle = checkSections(
+    sections,
+    report,
+    declarationRequired ? [] : [CHANGES_SECTION],
+  );
+  const changes = byTitle.get(CHANGES_SECTION);
   const result: Requirements = {
     size,
     purpose: (byTitle.get("목적")?.body ?? [])
@@ -882,6 +1077,10 @@ function readRequirements(
       return text === "" || EMPTY_MARK.test(text) ? [] : [text];
     }),
     blocks: [],
+    declared:
+      changes === undefined || isBlank(changes.body)
+        ? null
+        : readDeclaration(changes, report),
     ids: new Set(),
     criteria: [],
     blockCriteria: [],
@@ -1237,6 +1436,7 @@ function readStories(
 function inspect(
   root: string,
   work: string,
+  declarationRequired = false,
 ): {
   documents: DocumentRef[];
   problems: Problem[];
@@ -1261,6 +1461,7 @@ function inspect(
       readLines(join(root, paths.requirements)),
       avoided,
       reporter(paths.requirements),
+      declarationRequired,
     );
     if (requirements.size === "작음") {
       criteria = requirements.criteria;
@@ -1294,8 +1495,11 @@ function inspect(
     );
   }
   problems.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  const specPaths = [paths.requirements, paths.stories];
   return {
-    documents: hashDocuments(root, work),
+    documents: hashDocuments(root, work).filter((document) =>
+      specPaths.includes(document.path),
+    ),
     problems,
     requirements,
     criteria,
@@ -1303,9 +1507,40 @@ function inspect(
   };
 }
 
-export function checkSpec(root: string, work: string): SpecResult {
-  const { documents, problems } = inspect(root, work);
-  return { documents, problems, notChecked: NOT_CHECKED };
+// declarationRequired가 참이면 "바뀌는 곳" 섹션이 없을 때 문제로 본다. 설계 단계가 있는 작업이 그렇다.
+export function checkSpec(
+  root: string,
+  work: string,
+  declarationRequired = false,
+): SpecResult {
+  const { documents, problems, requirements } = inspect(
+    root,
+    work,
+    declarationRequired,
+  );
+  return {
+    documents,
+    problems,
+    notChecked: NOT_CHECKED,
+    declared: requirements?.declared ?? null,
+  };
+}
+
+// 설계 문서가 출처로 가리킬 수 있는 ID와 "바뀌는 곳"을 읽는다. 형식 검사를 통과하지 않는 문서에서도 읽는다.
+// 설계 문서의 문제를 요구사항 문서의 문제와 함께 알리려는 것이다. 요구사항 문서가 없으면 null이다.
+export function readSpecReferences(
+  root: string,
+  work: string,
+): { declared: Declaration | null; ids: Set<string> } | null {
+  if (!existsSync(join(root, documentPaths(work).requirements))) return null;
+  const { requirements, criteria, stories } = inspect(root, work);
+  const ids = new Set<string>([
+    ...(requirements?.ids ?? []),
+    ...(requirements?.blocks ?? []).map((block) => block.id),
+    ...criteria.map((criterion) => criterion.id),
+    ...stories.map((story) => story.id),
+  ]);
+  return { declared: requirements?.declared ?? null, ids };
 }
 
 // 앞 작업의 기준을 읽는다. summarizeSpec과 달리 지금의 형식 검사를 통과하지 않는 문서에서도 읽는다.
@@ -1344,5 +1579,6 @@ export function summarizeSpec(root: string, work: string): SpecSummary | null {
     terms: requirements.terms,
     stories,
     blocks: requirements.blocks,
+    declared: requirements.declared,
   };
 }

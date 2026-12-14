@@ -866,6 +866,13 @@ test("크기가 작음인 문서의 요약은 요구사항마다 기준을 하�
       },
     ],
     counts: { functional: 2, nonFunctional: 0, constraints: 0, others: 0 },
+    declared: {
+      entrances: [],
+      data: [],
+      dependencies: [],
+      lines: { entrances: "없음", data: "없음", dependencies: "없음" },
+      fieldLines: { entrances: 38, data: 39, dependencies: 40 },
+    },
     methods: { "자동 테스트": 1, "실행 확인": 0, "사용자 확인": 1 },
     criteria: [
       {
