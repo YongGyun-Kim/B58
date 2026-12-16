@@ -13,6 +13,7 @@ import {
   phaseOf,
   progressOf,
   STAGE_LABELS,
+  stageColumns,
   stageTitles,
   stageView,
   type StageView,
@@ -77,10 +78,25 @@ export type DashboardWork = {
   progress: string;
   startedAt: string;
   endedAt: string | null;
+  // 카드가 가리키는 단계다. 열린 작업은 지금 단계, 그만둔 작업은 그만둔 단계다. 끝난 작업은 null이다.
+  stage: string | null;
+  // 보드에서 지금 칸에 들어간 시각이다. 열린 작업은 지금 단계에 마지막으로 들어간 시각이고, 닫힌 작업은 닫힌 시각이다.
+  enteredAt: string;
+  // 지금 단계에서 사용자의 승인을 기다리는지다. awaitingApprovalOf가 기록으로 판단한다.
+  awaitingApproval: boolean;
   stages: DashboardStage[];
   entries: DashboardEntry[];
   documents: DashboardLink[];
   maps: DashboardLink[];
+};
+
+// 보드의 칸 하나다. works는 이 칸에 둔 작업의 ID이고 칸 안의 순서대로다.
+export type DashboardColumn = {
+  kind: "stage" | "completed" | "cancelled";
+  // 단계 칸이면 단계 ID다. 끝남 칸과 그만둠 칸은 null이다.
+  stage: string | null;
+  title: string;
+  works: string[];
 };
 
 export type DashboardData = {
@@ -88,6 +104,7 @@ export type DashboardData = {
   generatedAt: string;
   engine: string;
   counts: Record<WorkPhase, number>;
+  columns: DashboardColumn[];
   works: DashboardWork[];
 };
 
@@ -99,11 +116,23 @@ type Timing = {
   failedChecks: string[];
 };
 
+// 승인 검사가 아닌 검사가 실패한 보고다. 승인을 기다리느라 통과하지 않은 보고는 여기에 들지 않는다.
+function failedChecksOf(
+  event: WorkEvent,
+  approvalChecks: Set<string>,
+): string[] {
+  if (event.type !== "stage-reported" || event.passed) return [];
+  return event.checks
+    .filter((check) => !check.passed && !approvalChecks.has(check.id))
+    .map((check) => check.id);
+}
+
 // 사건을 순서대로 따라가며 단계마다 머문 시간과 실패한 보고를 센다.
 function timingsOf(
   events: WorkEvent[],
   stages: string[],
   now: number,
+  approvalChecks: Set<string>,
 ): Map<string, Timing> {
   const timings = new Map<string, Timing>(
     stages.map((id) => [
@@ -117,7 +146,6 @@ function timingsOf(
       },
     ]),
   );
-  const approvalChecks = builtinCheckIds("approval");
   const cursor: { stage: string | null; since: number } = {
     stage: null,
     since: 0,
@@ -155,9 +183,7 @@ function timingsOf(
         advance(event.stage, event.at);
         continue;
       }
-      const failed = event.checks
-        .filter((check) => !check.passed && !approvalChecks.has(check.id))
-        .map((check) => check.id);
+      const failed = failedChecksOf(event, approvalChecks);
       const timing = timings.get(event.stage);
       if (timing === undefined || failed.length === 0) continue;
       timing.failedReports += 1;
@@ -172,6 +198,48 @@ function timingsOf(
     open.ongoing = true;
   }
   return timings;
+}
+
+// 지금 단계에서 사용자의 승인을 기다리는지 기록으로 판단한다. 마지막 승인 요청 뒤에 승인이 없으면 기다린다.
+// 승인 뒤에 문서가 바뀌면 엔진이 같은 단계에서 승인을 다시 요청한다. 그 요청 뒤에 승인이 없으면 다시 기다린다.
+// 요청 뒤의 보고에서 승인 검사가 아닌 검사가 실패하면 기다리지 않는다. 에이전트가 먼저 고칠 것이 있다. report의 waitingFor와 같은 기준이다.
+// 엔진이 단계를 넘기거나, 건너뛰거나, 다시 열거나, 작업을 그만두면 그 앞의 요청은 지금 단계의 요청이 아니다.
+function awaitingApprovalOf(
+  events: WorkEvent[],
+  approvalChecks: Set<string>,
+): boolean {
+  let waiting = false;
+  for (const event of events) {
+    if (event.type === "approval-requested") {
+      waiting = true;
+    } else if (event.type === "stage-reported") {
+      if (event.passed || failedChecksOf(event, approvalChecks).length > 0) {
+        waiting = false;
+      }
+    } else if (
+      event.type === "stage-approved" ||
+      event.type === "stage-skipped" ||
+      event.type === "stage-reopened" ||
+      event.type === "work-cancelled"
+    ) {
+      waiting = false;
+    }
+  }
+  return waiting;
+}
+
+// 열린 작업이 지금 단계에 마지막으로 들어간 시각이다. 단계를 넘기거나, 건너뛰거나, 다시 연 사건이 마지막으로 단계를 바꾼다.
+function enteredAtOf(state: WorkState, events: WorkEvent[]): string {
+  const ended = endedAt(state);
+  if (ended !== null) return ended;
+  const moves = events.filter(
+    (event) =>
+      event.type === "work-started" ||
+      event.type === "stage-skipped" ||
+      event.type === "stage-reopened" ||
+      (event.type === "stage-reported" && event.passed),
+  );
+  return moves.at(-1)?.at ?? state.startedAt;
 }
 
 function entriesOf(
@@ -255,12 +323,13 @@ function describeWork(
     now: number;
     titles: Map<string, string>;
     maps: ReturnType<typeof listEntrances>;
+    approvalChecks: Set<string>;
   },
 ): DashboardWork {
-  const { now, titles, maps } = context;
+  const { now, titles, maps, approvalChecks } = context;
   const title = (stage: string) => titles.get(stage) ?? stage;
   const ids = state.stages.map((stage) => stage.id);
-  const timings = timingsOf(events, ids, now);
+  const timings = timingsOf(events, ids, now, approvalChecks);
   const first = events[0];
   const phase = phaseOf(state);
   return {
@@ -271,8 +340,11 @@ function describeWork(
     phase,
     phaseLabel: PHASE_LABELS[phase],
     progress: progressOf(state, titles),
+    stage: state.cancelled?.stage ?? state.current,
     startedAt: state.startedAt,
     endedAt: endedAt(state),
+    enteredAt: enteredAtOf(state, events),
+    awaitingApproval: awaitingApprovalOf(events, approvalChecks),
     stages: ids.map((id) => {
       const status = stageView(state, id);
       const timing = timings.get(id);
@@ -298,6 +370,40 @@ function describeWork(
   };
 }
 
+// 보드의 칸이다. 단계 칸은 이 엔진의 단계 순서대로 두고, 이 엔진에 없는 단계는 그 뒤에 둔다. 끝남과 그만둠은 맨 뒤다.
+// 열린 작업은 지금 단계의 칸에 둔다. 칸 안에서는 최근에 그 칸에 들어간 작업부터 둔다.
+// 시각은 모두 toISOString()의 UTC 문자열이라서 글자로 비교한다.
+function boardColumns(
+  works: DashboardWork[],
+  stages: string[],
+  titles: Map<string, string>,
+): DashboardColumn[] {
+  const idsIn = (inColumn: (work: DashboardWork) => boolean) =>
+    works
+      .filter(inColumn)
+      .sort(
+        (a, b) =>
+          b.enteredAt.localeCompare(a.enteredAt) || a.id.localeCompare(b.id),
+      )
+      .map((work) => work.id);
+  const closed = (kind: "completed" | "cancelled"): DashboardColumn => ({
+    kind,
+    stage: null,
+    title: PHASE_LABELS[kind],
+    works: idsIn((work) => work.phase === kind),
+  });
+  return [
+    ...stages.map((stage): DashboardColumn => ({
+      kind: "stage",
+      stage,
+      title: titles.get(stage) ?? stage,
+      works: idsIn((work) => work.phase === "open" && work.stage === stage),
+    })),
+    closed("completed"),
+    closed("cancelled"),
+  ];
+}
+
 export function dashboardData(root: string, now = new Date()): DashboardData {
   const titles = stageTitles();
   const maps = listEntrances(root);
@@ -306,15 +412,18 @@ export function dashboardData(root: string, now = new Date()): DashboardData {
     records.map((record) => [record.state.id, record.events]),
   );
   const ordered = orderForPeople(records.map((record) => record.state));
-  const context = { now: now.getTime(), titles, maps };
+  const approvalChecks = builtinCheckIds("approval");
+  const context = { now: now.getTime(), titles, maps, approvalChecks };
+  const works = ordered.map((state, index) =>
+    describeWork(root, state, eventsOf.get(state.id) ?? [], index, context),
+  );
   return {
     project: basename(root),
     generatedAt: now.toISOString(),
     engine: VERSION,
     counts: countPhases(ordered),
-    works: ordered.map((state, index) =>
-      describeWork(root, state, eventsOf.get(state.id) ?? [], index, context),
-    ),
+    columns: boardColumns(works, stageColumns(ordered, titles), titles),
+    works,
   };
 }
 

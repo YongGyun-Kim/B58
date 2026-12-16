@@ -514,6 +514,234 @@ test("대시보드는 검증 판정과 문제, 그만둔 단계와 이유를 담
   ]);
 });
 
+function reported(
+  minute: number,
+  stage: string,
+  passed: boolean,
+  checks = [check("approval", passed)],
+) {
+  return { at: at(minute), type: "stage-reported", stage, passed, checks };
+}
+
+function requested(minute: number, stage: string) {
+  const type = "approval-requested";
+  return { at: at(minute), type, stage, documents: [DOCUMENT], snapshot: null };
+}
+
+function approved(minute: number, stage: string) {
+  return {
+    at: at(minute),
+    type: "stage-approved",
+    stage,
+    documents: [DOCUMENT],
+    session: "session-1",
+    prompt: `prompt-${minute}`,
+    origin: "typed",
+    snapshot: null,
+  };
+}
+
+function cancelled(minute: number, stage: string) {
+  return {
+    at: at(minute),
+    type: "work-cancelled",
+    stage,
+    reason: "사용자가 그만두라고 했다.",
+    session: "session-1",
+    prompt: `prompt-${minute}`,
+    origin: "typed",
+  };
+}
+
+// 형식 검사는 통과하고 승인 검사만 실패한 보고다. 엔진은 이 보고 뒤에 승인 요청을 기록한다.
+const ONLY_APPROVAL = [check("spec-format", true), check("approval", false)];
+const REQ = "05-requirements";
+const DEV = "10-develop";
+
+test("승인 대기는 지금 단계의 마지막 승인 요청 뒤에 승인이 없을 때만 붙는다", () => {
+  const asked = [reported(1, REQ, false, ONLY_APPROVAL), requested(1, REQ)];
+  writeEvents("asked", [started("asked", "요청만 있다"), ...asked]);
+  writeEvents("approved", [
+    started("approved", "요청 뒤 승인"),
+    ...asked,
+    approved(2, REQ),
+  ]);
+  // 승인 뒤에 문서가 바뀌어서 같은 단계에서 엔진이 다시 요청했다.
+  writeEvents("asked-again", [
+    started("asked-again", "승인 뒤 다시 요청"),
+    ...asked,
+    approved(2, REQ),
+    reported(3, REQ, false, ONLY_APPROVAL),
+    requested(3, REQ),
+  ]);
+  // 승인 전에 문서가 바뀌어서 엔진이 바뀐 문서로 다시 요청했다.
+  writeEvents("changed", [
+    started("changed", "승인 전에 문서가 바뀜"),
+    ...asked,
+    reported(2, REQ, false, ONLY_APPROVAL),
+    requested(2, REQ),
+  ]);
+  // 요청 뒤에 문서를 고쳤더니 형식 검사가 실패했다. 에이전트가 먼저 고칠 것이 있다.
+  writeEvents("fixing", [
+    started("fixing", "요청 뒤 형식 검사 실패"),
+    ...asked,
+    reported(2, REQ, false, [
+      check("spec-format", false),
+      check("approval", false),
+    ]),
+  ]);
+  writeEvents("skipped", [
+    started("skipped", "설계를 건너뜀"),
+    ...asked,
+    approved(2, REQ),
+    reported(3, REQ, true),
+    {
+      at: at(3),
+      type: "stage-skipped",
+      stage: "08-design",
+      reason: "조건 없음",
+    },
+    reported(4, DEV, false, [check("approval", true), check("lint", false)]),
+  ]);
+  // 개발 단계에서 받은 요청은 엔진이 설계 단계를 다시 연 뒤에는 지금 단계의 요청이 아니다.
+  writeEvents("reopened", [
+    started("reopened", "다시 연 단계"),
+    reported(1, REQ, true),
+    {
+      at: at(1),
+      type: "stage-skipped",
+      stage: "08-design",
+      reason: "조건 없음",
+    },
+    reported(2, DEV, false, [check("lint", true), check("approval", false)]),
+    requested(2, DEV),
+    {
+      at: at(3),
+      type: "stage-reopened",
+      stage: DEV,
+      target: "08-design",
+      reason: "설계 문서가 없다.",
+      conditions: [4],
+    },
+  ]);
+  writeEvents("done", [
+    started("done", "끝난 작업", [REQ, DEV]),
+    ...asked,
+    approved(2, REQ),
+    reported(3, REQ, true),
+    reported(4, DEV, true),
+  ]);
+  writeEvents("stopped", [
+    started("stopped", "기다리다 그만둠"),
+    ...asked,
+    cancelled(2, REQ),
+  ]);
+
+  const data = dashboardData(project, new Date(at(10)));
+  const waiting = Object.fromEntries(
+    data.works.map((work) => [work.id, work.awaitingApproval]),
+  );
+
+  expect(waiting).toEqual({
+    asked: true,
+    approved: false,
+    "asked-again": true,
+    changed: true,
+    fixing: false,
+    skipped: false,
+    reopened: false,
+    done: false,
+    stopped: false,
+  });
+});
+
+test("보드는 열린 작업을 지금 단계의 칸에, 닫힌 작업을 끝남과 그만둠 칸에 둔다", () => {
+  writeEvents("open-new", [started("open-new", "요구사항에 있다")]);
+  writeEvents("open-early", [
+    started("open-early", "설계에 먼저 들어감"),
+    reported(3, REQ, true),
+  ]);
+  writeEvents("open-late", [
+    started("open-late", "설계에 나중에 들어감"),
+    reported(5, REQ, true),
+  ]);
+  writeEvents("open-skipped", [
+    started("open-skipped", "설계를 건너뜀"),
+    reported(4, REQ, true),
+    {
+      at: at(4),
+      type: "stage-skipped",
+      stage: "08-design",
+      reason: "조건 없음",
+    },
+  ]);
+  writeEvents("legacy", [
+    started("legacy", "이 엔진에 없는 단계", [REQ, "07-old", DEV]),
+    reported(2, REQ, true),
+  ]);
+  writeEvents("finished-a", [
+    started("finished-a", "먼저 끝남", [REQ, DEV]),
+    reported(1, REQ, true),
+    reported(8, DEV, true),
+  ]);
+  writeEvents("finished-b", [
+    started("finished-b", "나중에 끝남", [REQ, DEV]),
+    reported(1, REQ, true),
+    reported(9, DEV, true),
+  ]);
+  writeEvents("stopped", [started("stopped", "그만둠"), cancelled(6, REQ)]);
+
+  const data = dashboardData(project, new Date(at(10)));
+  const work = (id: string) => data.works.find((item) => item.id === id);
+
+  expect(
+    data.columns.map(({ kind, stage, title, works }) => ({
+      kind,
+      stage,
+      title,
+      works,
+    })),
+  ).toEqual([
+    { kind: "stage", stage: REQ, title: "요구사항", works: ["open-new"] },
+    {
+      kind: "stage",
+      stage: "08-design",
+      title: "설계",
+      works: ["open-late", "open-early"],
+    },
+    { kind: "stage", stage: DEV, title: "개발", works: ["open-skipped"] },
+    { kind: "stage", stage: "11-verify", title: "검증", works: [] },
+    { kind: "stage", stage: "12-features", title: "기능 지도", works: [] },
+    { kind: "stage", stage: "07-old", title: "07-old", works: ["legacy"] },
+    {
+      kind: "completed",
+      stage: null,
+      title: "끝남",
+      works: ["finished-b", "finished-a"],
+    },
+    { kind: "cancelled", stage: null, title: "그만둠", works: ["stopped"] },
+  ]);
+  // 지금 칸에 들어간 시각이다. 열린 작업은 지금 단계에 마지막으로 들어간 시각, 닫힌 작업은 닫힌 시각이다.
+  expect(work("open-new")?.enteredAt).toBe(at(0));
+  expect(work("open-late")?.enteredAt).toBe(at(5));
+  expect(work("open-skipped")?.enteredAt).toBe(at(4));
+  expect(work("finished-b")?.enteredAt).toBe(at(9));
+  expect(work("stopped")?.enteredAt).toBe(at(6));
+  expect(work("open-late")?.stage).toBe("08-design");
+  expect(work("stopped")?.stage).toBe(REQ);
+  expect(work("finished-a")?.stage).toBeNull();
+});
+
+test("다시 연 단계의 카드는 다시 연 시각부터 그 칸에 머문다", () => {
+  writeReopenedWork();
+
+  const [work] = dashboardData(project, new Date(at(10))).works;
+
+  expect(work?.stage).toBe("08-design");
+  expect(work?.enteredAt).toBe(at(7));
+  expect(work?.awaitingApproval).toBe(false);
+});
+
 test("기록의 HTML 태그와 </script>는 데이터로만 들어가고 페이지의 태그가 되지 않는다", () => {
   writeHostileWork();
 
@@ -537,6 +765,17 @@ test("기록의 HTML 태그와 </script>는 데이터로만 들어가고 페이�
   );
   expect(script).toContain("textContent");
   expect(html).not.toMatch(/(?:src|href)=["']?(?:https?:)?\/\//i);
+});
+
+test("보드는 보기 전용이다. 카드를 끌 수 있게 보이거나 끌기를 받는 코드가 없다", () => {
+  startDeveloping(project, "add-login", "로그인");
+
+  run(project, ["dashboard", "--no-open"]);
+  const { html } = readDashboard();
+
+  expect(html).toContain('setAttribute("draggable", "false")');
+  expect(html).not.toMatch(/cursor:\s*(?:grab|move)/);
+  expect(html).not.toMatch(/drag(?:start|over|end)|ondrop|"drop"/);
 });
 
 test("dashboard --no-open은 파일만 쓰고 열지 않는다. 기록을 바꾸거나 잠그지 않는다", () => {

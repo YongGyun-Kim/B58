@@ -74,6 +74,21 @@ export function orderForPeople(states: WorkState[]): WorkState[] {
   return [...open, ...closed];
 }
 
+// 상태 표와 대시보드 보드의 단계 칸이다. 이 엔진의 단계 순서대로 둔다.
+// 이 엔진에 정의가 없는 단계가 기록에 있으면 뒤에 붙인다.
+export function stageColumns(
+  states: WorkState[],
+  titles: Map<string, string>,
+): string[] {
+  const columns = [...titles.keys()];
+  for (const state of states) {
+    for (const stage of state.stages) {
+      if (!columns.includes(stage.id)) columns.push(stage.id);
+    }
+  }
+  return columns;
+}
+
 export function countPhases(states: WorkState[]): Record<WorkPhase, number> {
   const counts = { open: 0, completed: 0, cancelled: 0 };
   for (const state of states) counts[phaseOf(state)] += 1;
@@ -138,13 +153,7 @@ export function statusText(states: WorkState[]): string {
   const head = `작업 ${states.length}개: 열림 ${counts.open}, 끝남 ${counts.completed}, 그만둠 ${counts.cancelled}`;
   if (states.length === 0) return `${head}\n\n아직 작업이 없어요.`;
   const titles = stageTitles();
-  // 칸은 이 엔진의 단계 순서다. 이 엔진에 정의가 없는 단계가 기록에 있으면 뒤에 붙인다.
-  const columns = [...titles.keys()];
-  for (const state of states) {
-    for (const stage of state.stages) {
-      if (!columns.includes(stage.id)) columns.push(stage.id);
-    }
-  }
+  const columns = stageColumns(states, titles);
   const ordered = orderForPeople(states);
   const rows = table([
     ["작업", "진행", ...columns.map((id) => titles.get(id) ?? id)],
