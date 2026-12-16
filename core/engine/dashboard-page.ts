@@ -2,9 +2,34 @@ import type { DashboardData } from "./dashboard.ts";
 
 // 대시보드 HTML의 틀이다. 외부 파일, 외부 스크립트, 외부 글꼴을 불러오지 않는다. 한 파일로 오프라인에서 열린다.
 // 기록의 글은 <script type="application/json">에 넣고, 화면에는 textContent로만 넣는다. innerHTML에 기록의 글을 넣지 않는다.
-// 아래 스크립트는 브라우저가 실행하는 코드다. 템플릿 리터럴의 치환과 백틱을 쓰지 않는다.
+// 아래 스크립트는 브라우저가 실행하는 코드다. 브라우저 코드 안에서는 템플릿 리터럴의 치환과 백틱을 쓰지 않는다.
+// 치환은 SCRIPT에 FILTER_SCRIPT를 넣는 한 곳만 쓴다.
 // 화면은 칸반 보드다. 보기 전용이라서 카드를 끌어 옮기지 못한다. 단계는 엔진의 검사로만 넘어간다(D37).
 // 넓은 화면에서는 보드가 화면 높이 안에 들어가고 칸마다 안에서 스크롤한다. 작업의 자세한 내용은 화면 전체를 덮는 다이얼로그로 연다(D38).
+// 보드 위의 필터로 카드를 거른다. 거르는 데 쓰는 값은 데이터(dashboard.ts)가 계산한다(D39).
+
+// 카드를 거르는 함수다. 브라우저 스크립트에 이 글이 그대로 들어간다. 테스트는 같은 글을 실행해 확인한다.
+// filter는 { query, waiting, failed, designed, days }이고, days가 null이면 기간으로 거르지 않는다. generated는 만든 시각의 밀리초다.
+// 검색어는 정규식으로 바꾸지 않고, 작업 ID나 제목에 그대로 들어 있는지만 본다. 대소문자는 가리지 않는다.
+// 기간은 만든 시각에서 마지막 기록 시각까지가 days일 이하인 작업이다. 하루는 24시간으로 센다.
+export const FILTER_SCRIPT = `
+  var DAY = 86400000;
+
+  // 필터가 하나라도 켜져 있는지다. 빈칸만 있는 검색어는 켜지 않은 것으로 본다.
+  function filtering(filter) {
+    return filter.query.trim() !== "" || filter.waiting || filter.failed || filter.designed || filter.days !== null;
+  }
+
+  function matches(work, filter, generated) {
+    if (filter.waiting && !work.awaitingApproval) return false;
+    if (filter.failed && work.failedReports === 0) return false;
+    if (filter.designed && !work.designed) return false;
+    if (filter.days !== null && generated - Date.parse(work.lastEventAt) > filter.days * DAY) return false;
+    var query = filter.query.trim().toLowerCase();
+    if (query === "") return true;
+    return work.id.toLowerCase().indexOf(query) !== -1 || work.title.toLowerCase().indexOf(query) !== -1;
+  }
+`;
 
 const STYLE = `
 :root {
@@ -45,6 +70,17 @@ a { color: var(--link); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; padding: 0; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend .seg { width: 18px; flex: none; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.search { display: flex; align-items: center; gap: 6px; flex: 0 1 280px; min-width: 0; }
+.search label { flex: none; font-size: 13px; color: var(--muted); }
+.search input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 13px; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.search input:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 켠 필터는 색을 채운다. 화면 낭독기는 aria-pressed로 상태를 읽는다. */
+.button[aria-pressed="true"] { background: var(--link); border-color: var(--link); color: #ffffff; }
+.filter-hint { margin-top: 6px; font-size: 12px; }
+.result { margin-top: 6px; font-size: 13px; font-weight: 600; }
+.result:empty { margin: 0; }
 .board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(168px, 1fr); gap: 8px; margin-top: 14px; overflow-x: auto; padding-bottom: 6px; }
 main.with-board > .board { flex: 1 1 0; min-height: 320px; grid-template-rows: minmax(0, 1fr); overflow-y: hidden; }
 .column { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--lane); border-radius: 8px; }
@@ -121,6 +157,8 @@ td.time { white-space: nowrap; }
 }
 @media (max-width: 600px) {
   main { padding: 16px 10px 32px; }
+  /* 좁은 화면에서는 검색 칸이 한 줄을 다 쓰고, 단추는 다음 줄부터 감싼다. */
+  .search { flex: 1 1 100%; }
   /* 좁은 화면에서는 칸을 위아래로 쌓는다. */
   .board { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); overflow-x: visible; }
   .sheet-head { padding: 8px 10px; }
@@ -140,6 +178,7 @@ td.time { white-space: nowrap; }
 const SCRIPT = `
 (function () {
   "use strict";
+${FILTER_SCRIPT}
   var data = JSON.parse(document.getElementById("b58-data").textContent);
   var app = document.getElementById("app");
   var SAFE_LINK = /^\\.\\.\\/\\.\\.\\/[A-Za-z0-9%._~\\/-]+$/;
@@ -150,7 +189,15 @@ const SCRIPT = `
   // 기록 표의 한 페이지에 보여 주는 줄 수다. 재지 않고 정한 값이다.
   var ROWS = 20;
   var ORDER = ["completed", "active", "reopened", "skipped", "pending", "cancelled"];
+  // 기간 필터의 선택지다. 재지 않고 정한 값이다.
+  var PERIODS = [{ days: null, label: "전체" }, { days: 7, label: "최근 7일" }, { days: 30, label: "최근 30일" }];
   var generated = Date.parse(data.generatedAt);
+  // 지금 켠 필터다. 주소에 남기지 않고 이 페이지가 열려 있는 동안만 기억한다(D39).
+  var filter = { query: "", waiting: false, failed: false, designed: false, days: null };
+  // 보드의 칸마다 { node, show }다. 필터가 바뀌면 show로 칸을 다시 그린다.
+  var lanes = [];
+  // 필터 단추의 상태를 filter에 맞추는 함수들이다. 필터가 바뀔 때마다 refresh가 부른다.
+  var controls = [];
   var byId = new Map();
   data.works.forEach(function (work) {
     byId.set(work.id, work);
@@ -350,17 +397,19 @@ const SCRIPT = `
   }
 
   // 단계 칸은 열린 작업을 모두 보여 준다. 끝남 칸과 그만둠 칸은 최근 카드부터 CARDS개씩 보여 준다.
+  // 필터가 켜져 있으면 거른 카드만 보여 주고, 칸 머리에 "거른 수 / 전체 수"를 쓴다.
   function column(item) {
-    var works = [];
+    var all = [];
     item.works.forEach(function (id) {
-      if (byId.has(id)) works.push(byId.get(id));
+      if (byId.has(id)) all.push(byId.get(id));
     });
+    var works = all;
     var list = el("div", "cards");
-    var body = append(el("div", "column-body"), [list]);
-    if (works.length === 0) list.appendChild(el("p", "none", "없음"));
-    var step = item.kind === "stage" ? works.length : CARDS;
-    var shown = 0;
+    var count = el("span", "count");
     var more = button("more", null);
+    var body = append(el("div", "column-body"), [list, more]);
+    var step = 0;
+    var shown = 0;
     function grow() {
       var first = null;
       works.slice(shown, shown + step).forEach(function (work) {
@@ -378,21 +427,125 @@ const SCRIPT = `
       // 남은 카드가 없어 단추가 사라지면 새로 보인 첫 카드로 초점을 옮긴다.
       if (more.hidden && first) first.focus();
     });
-    grow();
-    body.appendChild(more);
-    return append(el("section", "column"), [
-      append(el("div", "column-head"), [el("h2", null, item.title), el("span", "count", works.length + "개")]),
+    // 필터를 바꿀 때마다 칸을 처음부터 다시 그린다. 펼친 카드 수도 처음으로 돌아간다.
+    function show() {
+      works = all.filter(function (work) {
+        return matches(work, filter, generated);
+      });
+      list.textContent = "";
+      shown = 0;
+      step = item.kind === "stage" ? works.length : CARDS;
+      if (works.length === 0) list.appendChild(el("p", "none", "없음"));
+      count.textContent = filtering(filter) ? works.length + " / " + all.length + "개" : all.length + "개";
+      grow();
+    }
+    var node = append(el("section", "column"), [
+      append(el("div", "column-head"), [el("h2", null, item.title), count]),
       body
     ]);
+    return { node: node, show: show };
   }
 
   function board() {
     var node = el("div", "board");
     node.id = "board";
     data.columns.forEach(function (item) {
-      node.appendChild(column(item));
+      var lane = column(item);
+      lanes.push(lane);
+      node.appendChild(lane.node);
     });
     return node;
+  }
+
+  // 켠 필터를 aria-pressed로 알리는 단추다. 누를 때마다 켜고 끈다.
+  function toggle(label, key) {
+    var node = button("toggle", label);
+    node.addEventListener("click", function () {
+      filter[key] = !filter[key];
+      refresh();
+    });
+    controls.push(function () {
+      node.setAttribute("aria-pressed", filter[key] ? "true" : "false");
+    });
+    return node;
+  }
+
+  // 검색 칸, 빠른 필터, 기간, 초기화 단추를 담은 줄과 그 아래의 설명이다.
+  function filters() {
+    var input = el("input");
+    input.type = "search";
+    input.id = "filter-query";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("placeholder", "작업 ID나 제목");
+    input.addEventListener("input", function () {
+      filter.query = input.value;
+      refresh();
+    });
+    var label = el("label", null, "검색");
+    label.htmlFor = "filter-query";
+    var period = el("div", "choices");
+    period.setAttribute("role", "group");
+    period.setAttribute("aria-label", "기간");
+    PERIODS.forEach(function (item) {
+      var node = button("period", item.label);
+      node.addEventListener("click", function () {
+        filter.days = item.days;
+        refresh();
+      });
+      controls.push(function () {
+        node.setAttribute("aria-pressed", filter.days === item.days ? "true" : "false");
+      });
+      period.appendChild(node);
+    });
+    var reset = button("reset", "초기화");
+    reset.addEventListener("click", function () {
+      filter = { query: "", waiting: false, failed: false, designed: false, days: null };
+      input.value = "";
+      refresh();
+      // 초기화 단추가 꺼지므로 초점을 검색 칸으로 옮긴다.
+      input.focus();
+    });
+    controls.push(function () {
+      reset.disabled = !filtering(filter);
+    });
+    var row = append(el("div", "filters"), [
+      append(el("div", "search"), [label, input]),
+      append(el("div", "choices"), [
+        toggle("승인 대기", "waiting"),
+        toggle("실패 있음", "failed"),
+        toggle("설계 거침", "designed")
+      ]),
+      period,
+      reset
+    ]);
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "필터");
+    row.setAttribute("aria-describedby", "filter-hint");
+    var hint = el("p", "meta filter-hint", "실패 있음은 모든 단계의 보고를 봐요. 최근 7일은 만든 시각 전 7일 안에 마지막 기록이 있는 작업이에요.");
+    hint.id = "filter-hint";
+    return [row, hint];
+  }
+
+  // 필터를 바꾸면 단추의 상태, 칸, 거른 결과의 수를 다시 맞춘다. 거른 결과의 줄은 aria-live라서 화면 낭독기가 읽는다.
+  var result = el("p", "result");
+  result.setAttribute("aria-live", "polite");
+  function refresh() {
+    controls.forEach(function (update) {
+      update();
+    });
+    cards.clear();
+    lanes.forEach(function (lane) {
+      lane.show();
+    });
+    if (!filtering(filter)) {
+      result.textContent = "";
+      return;
+    }
+    var found = data.works.filter(function (work) {
+      return matches(work, filter, generated);
+    }).length;
+    result.textContent = found === 0 ? "조건에 맞는 작업이 없어요." : "조건에 맞는 작업이 " + found + "개예요.";
   }
 
   function flow(work) {
@@ -596,7 +749,12 @@ const SCRIPT = `
   app.className = "with-board";
   app.appendChild(el("p", "meta", "보기 전용 보드예요. 카드는 엔진의 검사를 통과해야 다음 칸으로 넘어가요. 카드를 누르면 단계, 기록, 문서를 볼 수 있어요."));
   app.appendChild(legend());
+  filters().forEach(function (node) {
+    app.appendChild(node);
+  });
+  app.appendChild(result);
   app.appendChild(board());
+  refresh();
   sheet = makeSheet();
   app.appendChild(sheet);
   window.addEventListener("hashchange", sync);

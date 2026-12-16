@@ -13,7 +13,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dashboardData, type DashboardData } from "../core/engine/dashboard.ts";
+import {
+  dashboardData,
+  type DashboardData,
+  type DashboardWork,
+} from "../core/engine/dashboard.ts";
+import { FILTER_SCRIPT } from "../core/engine/dashboard-page.ts";
 import { engineCalls } from "../core/engine/hooks.ts";
 import { WORK_ID } from "../core/engine/record.ts";
 import {
@@ -761,6 +766,236 @@ test("작업이 많아도 칸마다 모든 작업을 최근 것부터 담는다.
   expect(column("설계")).toEqual(ids("open", 8).reverse());
   expect(column("끝남")).toEqual(ids("done", 12).reverse());
   expect(column("그만둠")).toEqual(ids("stop", 7).reverse());
+});
+
+const DESIGN = "08-design";
+const VERIFY = "11-verify";
+const FEATURES = "12-features";
+
+function skipped(minute: number, stage = DESIGN) {
+  return { at: at(minute), type: "stage-skipped", stage, reason: "조건 없음" };
+}
+
+function reopened(minute: number, from: string, target: string) {
+  const reason = "설계 문서가 없다.";
+  const type = "stage-reopened";
+  return { at: at(minute), type, stage: from, target, reason, conditions: [4] };
+}
+
+test("필터에 쓰는 값: 실패한 보고는 작업 전체에서 세고, 설계 거침은 설계 단계가 완료일 때만이고, 기간은 마지막 기록 시각을 본다", () => {
+  writeReopenedWork();
+  // 요구사항에서 형식 검사가 실패한 뒤 넘어갔다. 지금 단계(개발)에는 실패한 보고가 없다.
+  writeEvents("earlier-fail", [
+    started("earlier-fail", "앞 단계에서 실패"),
+    reported(1, REQ, false, [
+      check("spec-format", false),
+      check("approval", false),
+    ]),
+    reported(2, REQ, true),
+    skipped(2),
+  ]);
+  writeEvents("approval-only", [
+    started("approval-only", "승인 검사만 실패"),
+    reported(1, REQ, false, ONLY_APPROVAL),
+    requested(1, REQ),
+  ]);
+  writeEvents("designed-done", [
+    started("designed-done", "설계를 거쳐 끝남"),
+    reported(1, REQ, true),
+    reported(2, DESIGN, true),
+    reported(3, DEV, true),
+    reported(4, VERIFY, true),
+    reported(5, FEATURES, true),
+  ]);
+  // 설계를 건너뛰었다가 엔진이 다시 열었고, 그 뒤에 설계를 끝냈다.
+  writeEvents("redesigned", [
+    started("redesigned", "다시 열린 설계를 끝냄"),
+    reported(1, REQ, true),
+    skipped(1),
+    reopened(2, DEV, DESIGN),
+    reported(3, DESIGN, true),
+  ]);
+  writeEvents("old-four", [
+    started("old-four", "단계가 넷인 예전 작업", [REQ, DEV, VERIFY, FEATURES]),
+    reported(1, REQ, true),
+    reported(2, DEV, true),
+    reported(3, VERIFY, true),
+    reported(4, FEATURES, true),
+  ]);
+  writeEvents("stopped", [started("stopped", "그만둠"), cancelled(6, REQ)]);
+
+  const data = dashboardData(project, new Date(at(10)));
+  const values = Object.fromEntries(
+    data.works.map((work) => [
+      work.id,
+      {
+        failedReports: work.failedReports,
+        designed: work.designed,
+        lastEventAt: work.lastEventAt,
+      },
+    ]),
+  );
+  const work = (id: string) => data.works.find((item) => item.id === id);
+
+  expect(values).toEqual({
+    // 요구사항의 형식 검사와 개발의 lint 검사가 실패했다. 설계는 다시 열려 진행 중이다.
+    reopened: { failedReports: 2, designed: false, lastEventAt: at(7) },
+    "earlier-fail": { failedReports: 1, designed: false, lastEventAt: at(2) },
+    "approval-only": { failedReports: 0, designed: false, lastEventAt: at(1) },
+    "designed-done": { failedReports: 0, designed: true, lastEventAt: at(5) },
+    redesigned: { failedReports: 0, designed: true, lastEventAt: at(3) },
+    "old-four": { failedReports: 0, designed: false, lastEventAt: at(4) },
+    stopped: { failedReports: 0, designed: false, lastEventAt: at(6) },
+  });
+  // 카드에 쓰는 실패한 보고는 지금 단계에서 센 수라서 0이다. 필터는 작업 전체를 본다.
+  expect(work("earlier-fail")?.stages.find((s) => s.id === DEV)).toMatchObject({
+    status: "active",
+    failedReports: 0,
+  });
+  expect(work("approval-only")?.awaitingApproval).toBe(true);
+  // 닫힌 작업의 마지막 기록은 닫힌 사건이다.
+  for (const id of ["designed-done", "old-four", "stopped"]) {
+    expect(work(id)?.lastEventAt).toBe(work(id)?.endedAt ?? "");
+  }
+});
+
+type Filter = {
+  query: string;
+  waiting: boolean;
+  failed: boolean;
+  designed: boolean;
+  days: number | null;
+};
+type FilterFunctions = {
+  filtering: (filter: Filter) => boolean;
+  matches: (work: DashboardWork, filter: Filter, generated: number) => boolean;
+};
+
+// 브라우저 스크립트에 들어가는 거르기 함수의 글을 그대로 실행한다.
+const { filtering, matches } = new Function(
+  `${FILTER_SCRIPT}\nreturn { filtering: filtering, matches: matches };`,
+)() as FilterFunctions;
+
+const NONE: Filter = {
+  query: "",
+  waiting: false,
+  failed: false,
+  designed: false,
+  days: null,
+};
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse(at(0));
+
+function daysAgo(days: number, minute = 0): string {
+  return new Date(NOW - days * DAY + minute * 60_000).toISOString();
+}
+
+// 시각만 바꾼 사건이다.
+function on(time: string, event: object): object {
+  return { ...event, at: time };
+}
+
+test("보드의 필터는 켠 조건을 모두 만족하는 작업만 남긴다. 검색어는 글자 그대로 찾고, 기간은 만든 시각에서 센다", () => {
+  writeEvents("add-login", [
+    on(daysAgo(40), started("add-login", "로그인 화면 (안)")),
+    on(
+      daysAgo(2),
+      reported(0, REQ, false, [
+        check("spec-format", false),
+        check("approval", false),
+      ]),
+    ),
+    on(daysAgo(2, 1), reported(0, REQ, false, ONLY_APPROVAL)),
+    on(daysAgo(2, 1), requested(0, REQ)),
+  ]);
+  writeEvents("pay-flow", [
+    on(daysAgo(50), started("pay-flow", "결제 흐름")),
+    ...[REQ, DESIGN, DEV, VERIFY, FEATURES].map((stage, index) =>
+      on(daysAgo(3, index), reported(0, stage, true)),
+    ),
+  ]);
+  writeEvents("skip-search", [
+    on(daysAgo(25), started("skip-search", "검색 Search 칸")),
+    on(daysAgo(21), reported(0, REQ, true)),
+    on(daysAgo(21), skipped(0)),
+    on(
+      daysAgo(20),
+      reported(0, DEV, false, [check("approval", true), check("lint", false)]),
+    ),
+    ...[DEV, VERIFY, FEATURES].map((stage, index) =>
+      on(daysAgo(20, index + 1), reported(0, stage, true)),
+    ),
+  ]);
+  writeEvents("idle", [on(daysAgo(10), started("idle", "멈춘 작업"))]);
+  writeEvents("old-stop", [
+    on(daysAgo(40), started("old-stop", "오래전에 그만둠")),
+    on(daysAgo(31), cancelled(0, REQ)),
+  ]);
+  writeEvents("edge-stop", [
+    on(daysAgo(9), started("edge-stop", "딱 7일 전에 그만둠")),
+    on(daysAgo(7), cancelled(0, REQ)),
+  ]);
+
+  const data = dashboardData(project, new Date(NOW));
+  const generated = Date.parse(data.generatedAt);
+  const ids = (change: Partial<Filter>) =>
+    data.works
+      .filter((work) => matches(work, { ...NONE, ...change }, generated))
+      .map((work) => work.id)
+      .sort();
+  const all = data.works.map((work) => work.id).sort();
+
+  expect(filtering(NONE)).toBe(false);
+  expect(filtering({ ...NONE, query: "   " })).toBe(false);
+  expect(filtering({ ...NONE, days: 7 })).toBe(true);
+  expect(ids({})).toEqual(all);
+  expect(ids({ query: "   " })).toEqual(all);
+  // 대소문자를 가리지 않고 작업 ID와 제목에서 찾는다.
+  expect(ids({ query: "LOGIN" })).toEqual(["add-login"]);
+  expect(ids({ query: "search" })).toEqual(["skip-search"]);
+  expect(ids({ query: " 결제 " })).toEqual(["pay-flow"]);
+  // 검색어를 정규식으로 쓰지 않는다.
+  expect(ids({ query: "(안)" })).toEqual(["add-login"]);
+  expect(ids({ query: ".*" })).toEqual([]);
+  expect(ids({ waiting: true })).toEqual(["add-login"]);
+  expect(ids({ failed: true })).toEqual(["add-login", "skip-search"]);
+  expect(ids({ designed: true })).toEqual(["pay-flow"]);
+  expect(ids({ waiting: true, failed: true })).toEqual(["add-login"]);
+  expect(ids({ failed: true, designed: true })).toEqual([]);
+  // 열린 작업은 시작한 지 오래되어도 마지막 기록이 최근이면 남는다. 딱 7일 전의 기록도 남는다.
+  expect(ids({ days: 7 })).toEqual(["add-login", "edge-stop", "pay-flow"]);
+  expect(ids({ days: 30 })).toEqual([
+    "add-login",
+    "edge-stop",
+    "idle",
+    "pay-flow",
+    "skip-search",
+  ]);
+  expect(ids({ days: 7, failed: true })).toEqual(["add-login"]);
+  expect(ids({ days: 30, query: "흐름", designed: true })).toEqual([
+    "pay-flow",
+  ]);
+  const edge = data.works.find((work) => work.id === "edge-stop");
+  if (edge === undefined) throw new Error("edge-stop이 없다.");
+  const later = {
+    ...edge,
+    lastEventAt: new Date(NOW - 7 * DAY - 1).toISOString(),
+  };
+  expect(matches(later, { ...NONE, days: 7 }, generated)).toBe(false);
+});
+
+test("브라우저 스크립트는 테스트한 거르기 함수를 그대로 담는다", () => {
+  startDeveloping(project, "add-login", "로그인");
+
+  run(project, ["dashboard", "--no-open"]);
+  const script = pageScript(readDashboard().html);
+
+  expect(script).toContain(FILTER_SCRIPT);
+  expect(script).toContain('setAttribute("aria-pressed"');
+  expect(script).toContain('setAttribute("aria-live", "polite")');
+  expect(script).toContain('label.htmlFor = "filter-query"');
+  // 검색어는 정규식으로 바꾸지 않는다.
+  expect(script).not.toMatch(/new RegExp|RegExp\(/);
 });
 
 test("다시 연 단계의 카드는 다시 연 시각부터 그 칸에 머문다", () => {
