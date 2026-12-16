@@ -338,6 +338,21 @@ test("dashboard.html이 심볼릭 링크면 링크를 따라가지 않고 링크
   rmSync(outside, { recursive: true, force: true });
 });
 
+test(".gitignore 자리에 가리키는 곳이 없는 링크가 있어도 따라가서 쓰지 않는다", () => {
+  startDeveloping(project, "add-login", "로그인");
+  const outside = mkdtempSync(join(tmpdir(), "b58-outside-"));
+  const target = join(outside, "planted");
+  const ignore = join(project, ".b58", "local", ".gitignore");
+  rmSync(ignore, { force: true });
+  symlinkSync(target, ignore);
+
+  const { code } = b58(project, "dashboard", "--no-open");
+
+  expect(code).toBe(0);
+  expect(existsSync(target)).toBe(false);
+  rmSync(outside, { recursive: true, force: true });
+});
+
 test("local 폴더가 심볼릭 링크면 대시보드를 쓰지 않는다", () => {
   startDeveloping(project, "add-login", "로그인");
   const outside = mkdtempSync(join(tmpdir(), "b58-outside-"));
@@ -347,7 +362,7 @@ test("local 폴더가 심볼릭 링크면 대시보드를 쓰지 않는다", () 
   const { code, json } = b58(project, "dashboard", "--no-open");
 
   expect(code).toBe(2);
-  expect(json.error.code).toBe("dashboard-unsafe-path");
+  expect(json.error.code).toBe("local-unsafe-path");
   expect(existsSync(join(outside, "dashboard.html"))).toBe(false);
   rmSync(outside, { recursive: true, force: true });
 });
