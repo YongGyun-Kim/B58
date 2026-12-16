@@ -4,6 +4,7 @@ import type { DashboardData } from "./dashboard.ts";
 // 기록의 글은 <script type="application/json">에 넣고, 화면에는 textContent로만 넣는다. innerHTML에 기록의 글을 넣지 않는다.
 // 아래 스크립트는 브라우저가 실행하는 코드다. 템플릿 리터럴의 치환과 백틱을 쓰지 않는다.
 // 화면은 칸반 보드다. 보기 전용이라서 카드를 끌어 옮기지 못한다. 단계는 엔진의 검사로만 넘어간다(D37).
+// 넓은 화면에서는 보드가 화면 높이 안에 들어가고 칸마다 안에서 스크롤한다. 작업의 자세한 내용은 화면 전체를 덮는 다이얼로그로 연다(D38).
 
 const STYLE = `
 :root {
@@ -18,6 +19,9 @@ const STYLE = `
   --fail: #a12222;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* 다이얼로그가 열려 있으면 뒤의 페이지가 스크롤되지 않는다. */
+html.locked { overflow: hidden; }
 body {
   margin: 0;
   background: var(--bg);
@@ -28,6 +32,9 @@ body {
   overflow-wrap: break-word;
 }
 main { max-width: 1440px; margin: 0 auto; padding: 24px 16px 48px; }
+/* 보드가 있으면 페이지를 화면 높이에 맞추고, 남은 높이를 보드에 준다. 카드가 늘어도 페이지는 길어지지 않는다. */
+main.with-board { display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding-bottom: 12px; }
+main.with-board > * { flex: none; }
 h1 { font-size: 22px; margin: 0 0 6px; }
 h2 { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
 h3 { font-size: 13px; margin: 20px 0 6px; color: var(--muted); }
@@ -38,18 +45,21 @@ a { color: var(--link); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; padding: 0; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend .seg { width: 18px; flex: none; }
-.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(168px, 1fr); gap: 8px; align-items: start; margin-top: 14px; overflow-x: auto; padding-bottom: 6px; }
-.column { background: var(--lane); border-radius: 8px; padding: 8px; min-width: 0; }
-.column-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 4px 8px; }
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(168px, 1fr); gap: 8px; margin-top: 14px; overflow-x: auto; padding-bottom: 6px; }
+main.with-board > .board { flex: 1 1 0; min-height: 320px; grid-template-rows: minmax(0, 1fr); overflow-y: hidden; }
+.column { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--lane); border-radius: 8px; }
+.column-head { flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px 8px; }
 .column-head h2 { font-size: 13px; }
+/* 칸 머리는 그대로 두고 카드만 칸 안에서 스크롤한다. */
+.column-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 8px; }
 .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .cards { display: grid; gap: 6px; }
 .none { color: var(--muted); font-size: 12px; padding: 2px 4px 4px; }
-.card { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; color: inherit; text-decoration: none; -webkit-user-drag: none; }
+/* 화면 낭독기용 글자(.sr)가 카드 안에 머물게 카드를 기준 위치로 둔다. 그러지 않으면 칸 밖의 글자가 페이지를 길게 만든다. */
+.card { position: relative; display: block; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; color: inherit; text-decoration: none; -webkit-user-drag: none; }
 .card:hover { border-color: #9aa3ad; }
 .card:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .card.waiting { border-left: 4px solid var(--text); padding-left: 7px; }
-.card[aria-current="true"] { border-color: var(--link); box-shadow: 0 0 0 1px var(--link); }
 .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .card-id { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
 .card-title { margin-top: 2px; font-size: 13px; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -64,13 +74,22 @@ a { color: var(--link); }
 .g-cancelled { background: #b42828; }
 .facts { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
 .fail { color: var(--fail); font-weight: 600; }
-.more > summary { font-size: 12px; color: var(--link); cursor: pointer; padding: 2px 4px; }
-.more[open] > summary { margin-bottom: 6px; }
-.detail { margin-top: 20px; }
+.button { font: inherit; font-size: 13px; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.button:hover:not(:disabled) { border-color: #9aa3ad; }
+.button:disabled { color: #9aa3ad; cursor: default; }
+.button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.more { display: block; width: 100%; margin-top: 6px; color: var(--link); font-size: 12px; }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
-.panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* 작업의 자세한 내용을 보여 주는 다이얼로그다. 화면 전체를 덮고 다이얼로그 안에서만 스크롤한다. */
+.sheet { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); overflow-y: auto; overscroll-behavior: contain; }
+.sheet::backdrop { background: rgba(29, 34, 40, 0.4); }
+.sheet-bar { position: sticky; top: 0; z-index: 1; background: var(--card); border-bottom: 1px solid var(--line); }
+.sheet-head { max-width: 1100px; margin: 0 auto; padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sheet-content { max-width: 1100px; margin: 0 auto; padding: 16px 16px 48px; }
 .close { margin-left: auto; }
-.work-title { margin: 4px 0 2px; font-size: 15px; overflow-wrap: anywhere; }
+.work-title { margin: 0 0 2px; font-size: 15px; overflow-wrap: anywhere; }
+.pager { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.place { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -94,11 +113,18 @@ td.time { white-space: nowrap; }
 .problems li { white-space: pre-wrap; margin-bottom: 6px; }
 .links { margin: 0; padding-left: 20px; }
 .empty { color: var(--muted); }
+/* 좁거나 낮은 화면에서는 칸 안에서 스크롤하지 않는다. 칸 안의 스크롤과 페이지의 스크롤이 겹치지 않는다. */
+@media (max-width: 600px), (max-height: 520px) {
+  main.with-board { display: block; height: auto; padding-bottom: 32px; }
+  main.with-board > .board { min-height: 0; grid-template-rows: none; overflow-y: visible; }
+  .column-body { overflow-y: visible; }
+}
 @media (max-width: 600px) {
   main { padding: 16px 10px 32px; }
   /* 좁은 화면에서는 칸을 위아래로 쌓는다. */
   .board { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); overflow-x: visible; }
-  .panel { padding: 12px; }
+  .sheet-head { padding: 8px 10px; }
+  .sheet-content { padding: 12px 10px 32px; }
   /* 좁은 화면에서는 표의 줄마다 칸을 위아래로 쌓고, 칸 앞에 머리글을 붙인다. */
   table, tbody, tr, td { display: block; width: 100%; }
   thead { display: none; }
@@ -117,16 +143,25 @@ const SCRIPT = `
   var data = JSON.parse(document.getElementById("b58-data").textContent);
   var app = document.getElementById("app");
   var SAFE_LINK = /^\\.\\.\\/\\.\\.\\/[A-Za-z0-9%._~\\/-]+$/;
-  // 끝남 칸과 그만둠 칸은 최근 카드 몇 개만 펼치고 나머지는 접어 둔다.
-  var SHOWN = 5;
+  // 주소의 해시에서 작업 ID를 읽는다. 엔진의 작업 ID 규칙(WORK_ID)과 같은 모양만 받는다.
+  var WORK_HASH = /^#work=([a-z0-9][a-z0-9-]{1,39})$/;
+  // 끝남 칸과 그만둠 칸이 처음에 보여 주고, "더 보기"를 누를 때마다 더 보여 주는 카드 수다. 재지 않고 정한 값이다.
+  var CARDS = 5;
+  // 기록 표의 한 페이지에 보여 주는 줄 수다. 재지 않고 정한 값이다.
+  var ROWS = 20;
   var ORDER = ["completed", "active", "reopened", "skipped", "pending", "cancelled"];
   var generated = Date.parse(data.generatedAt);
   var byId = new Map();
   data.works.forEach(function (work) {
     byId.set(work.id, work);
   });
-  var panels = [];
-  var hint = null;
+  // 보드에 그린 카드다. 다이얼로그를 닫으면 연 카드로 초점을 돌려준다.
+  var cards = new Map();
+  var sheet = null;
+  var sheetBar = null;
+  var closeButton = null;
+  var current = null;
+  var opener = null;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -140,6 +175,12 @@ const SCRIPT = `
       if (child) parent.appendChild(child);
     });
     return parent;
+  }
+
+  function button(className, text) {
+    var node = el("button", "button " + className, text);
+    node.type = "button";
+    return node;
   }
 
   function badge(kind, label) {
@@ -189,6 +230,17 @@ const SCRIPT = `
   }
 
   // 칸이 { value, className }이면 칸에 클래스를 붙인다.
+  function fillRows(body, headers, rows) {
+    rows.forEach(function (row) {
+      var line = el("tr");
+      row.forEach(function (item, index) {
+        if (item && item.value !== undefined) line.appendChild(cell(item.value, item.className, headers[index]));
+        else line.appendChild(cell(item, null, headers[index]));
+      });
+      body.appendChild(line);
+    });
+  }
+
   function table(headers, rows) {
     var wrap = el("div", "scroll");
     var node = el("table");
@@ -198,14 +250,7 @@ const SCRIPT = `
     });
     node.appendChild(append(el("thead"), [head]));
     var body = el("tbody");
-    rows.forEach(function (row) {
-      var line = el("tr");
-      row.forEach(function (item, index) {
-        if (item && item.value !== undefined) line.appendChild(cell(item.value, item.className, headers[index]));
-        else line.appendChild(cell(item, null, headers[index]));
-      });
-      body.appendChild(line);
-    });
+    fillRows(body, headers, rows);
     node.appendChild(body);
     wrap.appendChild(node);
     return wrap;
@@ -267,12 +312,29 @@ const SCRIPT = `
     return null;
   }
 
+  // 작업 ID가 규칙에 맞을 때만 주소의 해시를 만든다.
+  function hashOf(id) {
+    var hash = "#work=" + id;
+    return WORK_HASH.test(hash) ? hash : null;
+  }
+
+  function workInHash() {
+    var match = WORK_HASH.exec(location.hash);
+    return match ? match[1] : null;
+  }
+
   // 카드는 자세한 내용으로 가는 링크다. 끌어서 옮기지 못하게 draggable을 끈다.
   function card(work) {
     var node = el("a", work.awaitingApproval ? "card waiting" : "card");
-    node.setAttribute("href", "#" + work.anchor);
+    node.setAttribute("href", hashOf(work.id) || "#");
     node.setAttribute("draggable", "false");
-    node.setAttribute("data-anchor", work.anchor);
+    node.addEventListener("click", function (event) {
+      // 새 탭이나 새 창으로 여는 누르기는 브라우저에 맡긴다. 새 탭은 주소의 해시를 읽어 다이얼로그를 연다.
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      open(work, node, true);
+    });
+    cards.set(work.id, node);
     var stage = stageOf(work);
     var head = append(el("div", "card-head"), [el("span", "card-id", work.id)]);
     if (work.awaitingApproval) head.appendChild(badge("waiting", "승인 대기"));
@@ -287,28 +349,40 @@ const SCRIPT = `
     return append(node, [head, el("p", "card-title", work.title), el("p", "card-progress", work.progress), mini(work), facts]);
   }
 
+  // 단계 칸은 열린 작업을 모두 보여 준다. 끝남 칸과 그만둠 칸은 최근 카드부터 CARDS개씩 보여 준다.
   function column(item) {
     var works = [];
     item.works.forEach(function (id) {
       if (byId.has(id)) works.push(byId.get(id));
     });
     var list = el("div", "cards");
+    var body = append(el("div", "column-body"), [list]);
     if (works.length === 0) list.appendChild(el("p", "none", "없음"));
-    var limit = item.kind === "stage" ? works.length : SHOWN;
-    works.slice(0, limit).forEach(function (work) {
-      list.appendChild(card(work));
-    });
-    var rest = works.slice(limit);
-    if (rest.length > 0) {
-      var folded = el("div", "cards");
-      rest.forEach(function (work) {
-        folded.appendChild(card(work));
+    var step = item.kind === "stage" ? works.length : CARDS;
+    var shown = 0;
+    var more = button("more", null);
+    function grow() {
+      var first = null;
+      works.slice(shown, shown + step).forEach(function (work) {
+        var node = card(work);
+        if (!first) first = node;
+        list.appendChild(node);
       });
-      list.appendChild(append(el("details", "more"), [el("summary", null, "이전 " + rest.length + "개 더 보기"), folded]));
+      shown = Math.min(works.length, shown + step);
+      more.textContent = "더 보기 (" + (works.length - shown) + "개 남음)";
+      more.hidden = shown >= works.length;
+      return first;
     }
+    more.addEventListener("click", function () {
+      var first = grow();
+      // 남은 카드가 없어 단추가 사라지면 새로 보인 첫 카드로 초점을 옮긴다.
+      if (more.hidden && first) first.focus();
+    });
+    grow();
+    body.appendChild(more);
     return append(el("section", "column"), [
       append(el("div", "column-head"), [el("h2", null, item.title), el("span", "count", works.length + "개")]),
-      list
+      body
     ]);
   }
 
@@ -357,11 +431,53 @@ const SCRIPT = `
     return box;
   }
 
+  // 기록 표는 ROWS줄씩 나눠 보여 준다. 줄이 ROWS개 이하면 페이지 단추를 두지 않는다.
   function entries(work) {
-    if (work.entries.length === 0) return el("p", "empty", "승인, 건너뜀, 다시 열림, 검증 판정, 그만둠 기록이 없어요.");
-    return table(["시각", "단계", "일", "내용"], work.entries.map(function (entry) {
-      return [at(entry.at), entry.stage, entry.label, detail(entry)];
-    }));
+    var section = append(el("section"), [el("h3", null, "기록")]);
+    var total = work.entries.length;
+    if (total === 0) {
+      section.appendChild(el("p", "empty", "승인, 건너뜀, 다시 열림, 검증 판정, 그만둠 기록이 없어요."));
+      return section;
+    }
+    var headers = ["시각", "단계", "일", "내용"];
+    function rowsOf(page) {
+      return work.entries.slice(page * ROWS, page * ROWS + ROWS).map(function (entry) {
+        return [at(entry.at), entry.stage, entry.label, detail(entry)];
+      });
+    }
+    var wrap = table(headers, rowsOf(0));
+    section.appendChild(wrap);
+    if (total <= ROWS) return section;
+    var body = wrap.querySelector("tbody");
+    var last = Math.ceil(total / ROWS) - 1;
+    var page = 0;
+    var prev = button("prev", "이전");
+    var next = button("next", "다음");
+    var place = el("span", "place");
+    place.setAttribute("aria-live", "polite");
+    function show(target) {
+      page = target;
+      body.textContent = "";
+      fillRows(body, headers, rowsOf(page));
+      place.textContent = (page * ROWS + 1) + "–" + Math.min(total, page * ROWS + ROWS) + " / " + total;
+      prev.disabled = page === 0;
+      next.disabled = page === last;
+      // 표의 위쪽이 머리 줄 뒤로 숨었으면 표의 처음이 보이게 다이얼로그를 스크롤한다.
+      var top = section.getBoundingClientRect().top;
+      var bottom = sheetBar.getBoundingClientRect().bottom;
+      if (top < bottom) sheet.scrollTop += top - bottom - 8;
+    }
+    prev.addEventListener("click", function () {
+      show(page - 1);
+      if (prev.disabled) next.focus();
+    });
+    next.addEventListener("click", function () {
+      show(page + 1);
+      if (next.disabled) prev.focus();
+    });
+    section.appendChild(append(el("div", "pager"), [prev, place, next]));
+    show(0);
+    return section;
   }
 
   function links(work) {
@@ -376,50 +492,98 @@ const SCRIPT = `
     return list;
   }
 
-  // 작업 하나의 자세한 내용이다. 주소의 #work-N이 이 작업을 가리킬 때만 보인다.
-  function panel(work) {
-    var section = el("section", "panel");
-    section.id = work.anchor;
-    section.hidden = true;
-    var ended = work.phase === "cancelled" ? " · 그만둔 시각 " : " · 끝 ";
-    var close = el("a", "close", "닫기");
-    close.setAttribute("href", "#board");
-    var head = append(el("div", "panel-head"), [el("h2", null, work.id), badge(work.phase, work.phaseLabel)]);
+  // 다이얼로그 하나를 만들어 두고, 열 때마다 그 작업의 내용으로 채운다.
+  function makeSheet() {
+    var node = el("dialog", "sheet");
+    node.setAttribute("aria-labelledby", "sheet-id sheet-title");
+    closeButton = button("close", "닫기");
+    closeButton.addEventListener("click", function () {
+      node.close();
+    });
+    // 닫기 단추, Esc, 뒤로 가기가 모두 close 이벤트로 온다.
+    node.addEventListener("close", closed);
+    return node;
+  }
+
+  function fill(work) {
+    sheet.textContent = "";
+    var id = el("h2", null, work.id);
+    id.id = "sheet-id";
+    var head = append(el("div", "sheet-head"), [id, badge(work.phase, work.phaseLabel)]);
     if (work.awaitingApproval) head.appendChild(badge("waiting", "승인 대기"));
-    head.appendChild(close);
-    return append(section, [
-      head,
-      el("p", "work-title", work.title),
+    head.appendChild(closeButton);
+    sheetBar = append(el("div", "sheet-bar"), [head]);
+    var title = el("p", "work-title", work.title);
+    title.id = "sheet-title";
+    var ended = work.phase === "cancelled" ? " · 그만둔 시각 " : " · 끝 ";
+    sheet.appendChild(sheetBar);
+    sheet.appendChild(append(el("div", "sheet-content"), [
+      title,
       el("p", "meta", "진행 " + work.progress + " · 시작 " + time(work.startedAt) + ended + time(work.endedAt) + " · 시작한 엔진 " + work.engine),
       flow(work),
       el("h3", null, "단계"),
       stages(work),
-      el("h3", null, "기록"),
       entries(work),
       el("h3", null, "문서"),
       links(work)
-    ]);
+    ]));
   }
 
-  // 주소의 # 뒤가 가리키는 작업의 자세한 내용을 보여 주고, 그 작업의 카드를 표시한다.
-  function select(scroll) {
-    var anchor = location.hash.slice(1);
-    var chosen = null;
-    panels.forEach(function (node) {
-      node.hidden = node.id !== anchor;
-      if (!node.hidden) chosen = node;
-    });
-    hint.hidden = chosen !== null;
-    Array.prototype.forEach.call(app.querySelectorAll(".card"), function (node) {
-      if (node.getAttribute("data-anchor") !== anchor) {
-        node.removeAttribute("aria-current");
-        return;
+  // push가 참이면 기록에 주소를 하나 더한다. 그러면 브라우저의 뒤로 가기로 다이얼로그가 닫힌다.
+  function open(work, from, push) {
+    var hash = hashOf(work.id);
+    if (push && hash) {
+      try {
+        history.pushState({ b58: work.id }, "", hash);
+      } catch (error) {
+        // 주소를 바꾸지 못해도 다이얼로그는 연다.
       }
-      node.setAttribute("aria-current", "true");
-      var folded = node.closest("details");
-      if (folded) folded.open = true;
-    });
-    if (chosen && scroll) chosen.scrollIntoView({ block: "start" });
+    }
+    current = work.id;
+    opener = from;
+    fill(work);
+    if (sheet.open) {
+      closeButton.focus();
+    } else {
+      document.documentElement.classList.add("locked");
+      sheet.showModal();
+    }
+    sheet.scrollTop = 0;
+  }
+
+  function clearHash() {
+    try {
+      history.replaceState(null, "", location.href.split("#")[0]);
+    } catch (error) {
+      location.hash = "";
+    }
+  }
+
+  // 닫으면 주소의 해시를 지우고 연 카드로 초점을 돌려준다.
+  // 카드를 눌러 더한 주소면 뒤로 가서 지운다. 주소로 연 다이얼로그는 지금 주소에서 해시만 지운다.
+  function closed() {
+    document.documentElement.classList.remove("locked");
+    var id = current;
+    current = null;
+    var hashed = workInHash();
+    if (hashed !== null) {
+      if (history.state && history.state.b58 === hashed) history.back();
+      else clearHash();
+    }
+    var back = opener || cards.get(id) || null;
+    opener = null;
+    if (back && back.isConnected) back.focus();
+  }
+
+  // 주소의 해시가 있는 작업을 가리키면 다이얼로그를 열고, 아니면 닫는다.
+  function sync() {
+    var id = workInHash();
+    var work = id === null ? undefined : byId.get(id);
+    if (work) {
+      if (current !== work.id) open(work, cards.get(work.id) || null, false);
+      return;
+    }
+    if (sheet.open) sheet.close();
   }
 
   document.title = "B58 작업 현황 - " + data.project;
@@ -429,22 +593,15 @@ const SCRIPT = `
     app.appendChild(el("p", "panel empty", "아직 작업이 없어요. Claude Code에서 /b58과 할 일을 입력하면 작업이 시작돼요."));
     return;
   }
-  app.appendChild(el("p", "meta", "보기 전용 보드예요. 카드는 엔진의 검사를 통과해야 다음 칸으로 넘어가요."));
+  app.className = "with-board";
+  app.appendChild(el("p", "meta", "보기 전용 보드예요. 카드는 엔진의 검사를 통과해야 다음 칸으로 넘어가요. 카드를 누르면 단계, 기록, 문서를 볼 수 있어요."));
   app.appendChild(legend());
   app.appendChild(board());
-  var area = el("div", "detail");
-  hint = el("p", "panel empty", "카드를 누르면 여기에 단계, 기록, 문서가 보여요.");
-  area.appendChild(hint);
-  data.works.forEach(function (work) {
-    var node = panel(work);
-    panels.push(node);
-    area.appendChild(node);
-  });
-  app.appendChild(area);
-  window.addEventListener("hashchange", function () {
-    select(true);
-  });
-  select(location.hash.length > 1);
+  sheet = makeSheet();
+  app.appendChild(sheet);
+  window.addEventListener("hashchange", sync);
+  window.addEventListener("popstate", sync);
+  sync();
 })();
 `;
 

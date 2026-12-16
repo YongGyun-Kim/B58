@@ -69,7 +69,6 @@ export type DashboardEntry = {
 };
 
 export type DashboardWork = {
-  anchor: string;
   id: string;
   title: string;
   engine: string;
@@ -318,7 +317,6 @@ function describeWork(
   root: string,
   state: WorkState,
   events: WorkEvent[],
-  index: number,
   context: {
     now: number;
     titles: Map<string, string>;
@@ -333,7 +331,6 @@ function describeWork(
   const first = events[0];
   const phase = phaseOf(state);
   return {
-    anchor: `work-${index + 1}`,
     id: state.id,
     title: state.title,
     engine: first?.type === "work-started" ? first.engine : "",
@@ -414,8 +411,8 @@ export function dashboardData(root: string, now = new Date()): DashboardData {
   const ordered = orderForPeople(records.map((record) => record.state));
   const approvalChecks = builtinCheckIds("approval");
   const context = { now: now.getTime(), titles, maps, approvalChecks };
-  const works = ordered.map((state, index) =>
-    describeWork(root, state, eventsOf.get(state.id) ?? [], index, context),
+  const works = ordered.map((state) =>
+    describeWork(root, state, eventsOf.get(state.id) ?? [], context),
   );
   return {
     project: basename(root),
