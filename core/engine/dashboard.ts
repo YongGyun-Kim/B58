@@ -1,9 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { renderDashboard } from "./dashboard-page.ts";
 import { builtinCheckIds } from "./definitions.ts";
 import { listEntrances } from "./features.ts";
+import { EngineError } from "./errors.ts";
 import { ensureLocalDir } from "./local.ts";
 import {
   countPhases,
@@ -353,11 +360,36 @@ function openInBrowser(file: string): {
   return { opened: true, reason: null };
 }
 
-export function dashboard(root: string, open: boolean) {
-  const data = dashboardData(root);
+// 기록 폴더나 local 폴더가 심볼릭 링크면 거부한다. 링크를 따라가면 저장소 밖의 파일에 쓰게 된다.
+// 파일은 같은 폴더의 임시 파일에 쓰고 이름을 바꾼다. dashboard.html이 링크여도 링크를 따라가지 않고 링크를 바꾼다.
+function writeDashboardFile(root: string, html: string): string {
+  for (const dir of [RECORD_DIR, `${RECORD_DIR}/local`]) {
+    const path = join(root, dir);
+    let link = false;
+    try {
+      link = lstatSync(path).isSymbolicLink();
+    } catch {
+      link = false;
+    }
+    if (link) {
+      throw new EngineError(
+        "dashboard-unsafe-path",
+        `${dir} 폴더가 심볼릭 링크라서 대시보드를 쓰지 않았다.`,
+        `${dir} 링크를 지우고 일반 폴더로 다시 만든 뒤 b58 dashboard를 다시 실행한다.`,
+      );
+    }
+  }
   ensureLocalDir(root);
   const file = join(root, DASHBOARD_FILE);
-  writeFileSync(file, renderDashboard(data));
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(temporary, html, { flag: "wx" });
+  renameSync(temporary, file);
+  return file;
+}
+
+export function dashboard(root: string, open: boolean) {
+  const data = dashboardData(root);
+  const file = writeDashboardFile(root, renderDashboard(data));
   const result = open
     ? openInBrowser(file)
     : { opened: false, reason: "--no-open 옵션을 받아서 열지 않았다." };

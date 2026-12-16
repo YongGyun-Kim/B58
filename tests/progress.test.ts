@@ -4,9 +4,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  lstatSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -303,6 +305,51 @@ test("status --text는 제목의 터미널 제어 문자와 줄바꿈을 빈칸�
 
   expect(text).not.toContain("\u001b");
   expect(text).toContain("  앞 [2J뒤 다음 줄\n");
+});
+
+test("status --text는 단계 ID와 작업 ID에 든 제어 문자와 방향 바꿈 문자도 지운다", () => {
+  writeEvents("ids", [
+    started("ids", "제목\u202e거꾸로", [
+      "05-requirements",
+      "99-\u001b]0;hijack\u0007x",
+    ]),
+  ]);
+
+  const text = textStatus();
+
+  expect(text).not.toContain("\u001b");
+  expect(text).not.toContain("\u0007");
+  expect(text).not.toContain("\u202e");
+});
+
+test("dashboard.html이 심볼릭 링크면 링크를 따라가지 않고 링크를 파일로 바꾼다", () => {
+  startDeveloping(project, "add-login", "로그인");
+  const outside = mkdtempSync(join(tmpdir(), "b58-outside-"));
+  const target = join(outside, "victim.txt");
+  writeFileSync(target, "그대로");
+  mkdirSync(join(project, ".b58", "local"), { recursive: true });
+  symlinkSync(target, join(project, DASHBOARD));
+
+  const { code } = b58(project, "dashboard", "--no-open");
+
+  expect(code).toBe(0);
+  expect(readFileSync(target, "utf8")).toBe("그대로");
+  expect(lstatSync(join(project, DASHBOARD)).isSymbolicLink()).toBe(false);
+  rmSync(outside, { recursive: true, force: true });
+});
+
+test("local 폴더가 심볼릭 링크면 대시보드를 쓰지 않는다", () => {
+  startDeveloping(project, "add-login", "로그인");
+  const outside = mkdtempSync(join(tmpdir(), "b58-outside-"));
+  rmSync(join(project, ".b58", "local"), { recursive: true, force: true });
+  symlinkSync(outside, join(project, ".b58", "local"));
+
+  const { code, json } = b58(project, "dashboard", "--no-open");
+
+  expect(code).toBe(2);
+  expect(json.error.code).toBe("dashboard-unsafe-path");
+  expect(existsSync(join(outside, "dashboard.html"))).toBe(false);
+  rmSync(outside, { recursive: true, force: true });
 });
 
 test("대시보드의 데이터는 단계마다 상태, 머문 시간, 실패한 보고, 기록, 문서 링크를 담는다", () => {

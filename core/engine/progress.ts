@@ -93,7 +93,9 @@ function pad(text: string, width: number): string {
   return text + " ".repeat(Math.max(0, width - widthOf(text)));
 }
 
-function table(rows: string[][]): string[] {
+// 칸의 글은 모두 기록에서 온다. 단계 ID와 작업 ID도 기록의 글이므로 칸마다 제어 문자를 지운다.
+function table(input: string[][]): string[] {
+  const rows = input.map((row) => row.map(clean));
   const widths: number[] = [];
   for (const row of rows) {
     row.forEach((cell, index) => {
@@ -121,8 +123,10 @@ export function localTime(iso: string | null): string {
   return `${day} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
-// 제목과 이유는 사용자의 입력이다. 터미널 제어 문자와 줄바꿈이 표를 깨지 않게 빈칸으로 바꾼다.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]+/g;
+// 기록의 글(제목, 이유, ID)은 사용자의 입력이거나 저장소에 커밋된 파일에서 온다.
+// 터미널 제어 문자, 줄바꿈, 글자의 방향을 바꾸는 문자가 화면을 바꾸지 않게 빈칸으로 바꾼다.
+const CONTROL =
+  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
 
 function clean(text: string): string {
   return text.replace(CONTROL, " ");
