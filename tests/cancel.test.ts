@@ -101,6 +101,7 @@ test("요구사항 단계에서 사용자가 작업을 시작한 뒤에 입력�
   expect(code).toBe(0);
   expect(json).toEqual({
     work: { id: WORK, title: "금액 표시" },
+    progress: "요구사항에서 그만둠 (1/5)",
     stage: { id: "05-requirements", title: "요구사항" },
     reason: REASON,
     documents: [],

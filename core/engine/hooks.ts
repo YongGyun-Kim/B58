@@ -45,6 +45,7 @@ const ENGINE_COMMANDS = [
   ...PROGRESS_COMMANDS,
   "brief",
   "status",
+  "dashboard",
   "update",
   "init",
   "hook",
