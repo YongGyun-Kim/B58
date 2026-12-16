@@ -1,5 +1,12 @@
 # B58 - 코딩 에이전트를 위한 개발 워크플로우 엔진
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/inline6-dark.svg">
+    <img src="docs/images/inline6-light.svg" width="440" alt="반으로 자른 직렬 6기통 엔진이 1-5-3-6-2-4 순서로 120°마다 한 실린더씩 점화하며 도는 선화">
+  </picture>
+</p>
+
 B58은 코딩 에이전트에게 개발 단계를 하나씩 지시하고, 단계의 완료를 검사의 결과로 판정하고, 작업의 상태를 에이전트 밖의 파일에 저장한다. 엔진은 명령줄 프로그램 하나이고 macOS와 Linux에서 실행된다. Claude Code에 연결하는 파일이 엔진 안에 들어 있다.
 
 [![Release](https://github.com/YongGyun-Kim/B58/actions/workflows/release.yml/badge.svg)](https://github.com/YongGyun-Kim/B58/actions/workflows/release.yml)
