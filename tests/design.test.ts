@@ -706,6 +706,7 @@ test("고친 선언이 설계의 조건에 걸리면 엔진이 설계 단계를 
 
   expect(reopened.json.passed).toBe(false);
   expect(reopened.json.nextStage).toBe("08-design");
+  expect(reopened.json.progress).toBe("설계 (2/5)");
   expect(reopened.json.reopened).toMatchObject({
     stage: "08-design",
     conditions: [{ id: 4 }],
@@ -723,6 +724,7 @@ test("고친 선언이 설계의 조건에 걸리면 엔진이 설계 단계를 
   expect(directive.design).toMatchObject({ required: true, contract: true });
   expect(requested.json.waitingFor).toBe("approval");
   expect(designed.json.nextStage).toBe("10-develop");
+  expect(designed.json.progress).toBe("개발 (3/5)");
   expect(checkOf(developed.json, "declared-changes").passed).toBe(true);
   expect(developed.json.nextStage).toBe("11-verify");
   const [state] = b58(project, "status").json.works;

@@ -10,7 +10,9 @@ import {
   report,
   start,
   status,
+  statusTable,
 } from "./commands.ts";
+import { dashboard } from "./dashboard.ts";
 import { EngineError, isRecord } from "./errors.ts";
 import { HOOK_NAMES, isHookName, runHook } from "./hooks.ts";
 import { init } from "./init.ts";
@@ -28,14 +30,19 @@ const USAGE = `b58 <명령> [옵션]
   cancel --reason <이유>           열린 작업을 그만둔 것으로 기록하고 닫는다. 사용자가 작업을 시작한 뒤에
                                    입력한 턴에서만 기록한다. 바뀐 파일은 되돌리지 않고 출력에 알려 준다
   brief                            검증 에이전트가 읽을 작업의 목적, 기준, 바뀐 파일, 바뀐 파일에 닿는 기능 지도를 출력한다. 기록을 바꾸지 않는다
-  status                           작업의 상태를 출력한다
+  status                           작업의 상태를 JSON으로 출력한다. --text를 주면 사람이 읽는 표를 출력한다
+  dashboard                        모든 작업의 기록으로 HTML 파일 하나를 ${RECORD_DIR}/local/dashboard.html에 쓰고 브라우저로 연다.
+                                   기록을 바꾸지 않는다. 서버를 띄우지 않는다
   init                             프로젝트에 Claude Code 연결부(스킬, 검증 에이전트, 훅 등록)를 쓴다.
                                    웹 프로젝트에는 검증 CLI(tools/agent-app)도 설치한다
   hook <이름>                      하네스가 실행하는 훅이다. 표준 입력으로 훅 입력 JSON을 받는다
   update                           최신 릴리스로 엔진을 갱신한다
 
 옵션
-  --work <작업 ID>   next, report, approve, cancel, brief, status의 대상 작업. 열린 작업이 하나면 생략한다
+  --work <작업 ID>   next, report, approve, cancel, brief, status의 대상 작업. 열린 작업이 하나면 생략한다.
+                     status는 생략하면 모든 작업을 출력한다
+  --text             status가 JSON 대신 사람이 읽는 표를 출력한다
+  --no-open          dashboard가 파일을 쓰기만 하고 브라우저로 열지 않는다
   --reason <이유>    cancel이 기록할 그만두는 이유. 비어 있으면 안 된다
   --dir <경로>       프로젝트 폴더. 생략하면 현재 폴더에서 위로 올라가며 ${RECORD_DIR} 폴더를 찾는다.
                      ${RECORD_DIR} 폴더가 없으면 start와 init은 git 저장소의 최상위 폴더에 만든다
@@ -63,7 +70,8 @@ const OPTIONS_BY_COMMAND: Record<string, string[]> = {
   approve: ["work", "dir"],
   cancel: ["work", "reason", "dir"],
   brief: ["work", "dir"],
-  status: ["work", "dir"],
+  status: ["work", "text", "dir"],
+  dashboard: ["no-open", "dir"],
   init: ["dir"],
   hook: [],
   update: ["check"],
@@ -107,6 +115,8 @@ async function main(args: string[]): Promise<number> {
       reason: { type: "string" },
       dir: { type: "string" },
       check: { type: "boolean" },
+      text: { type: "boolean" },
+      "no-open": { type: "boolean" },
       version: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -168,6 +178,14 @@ async function main(args: string[]): Promise<number> {
   }
   if (command === "brief") {
     print(brief(root, values.work));
+    return 0;
+  }
+  if (command === "dashboard") {
+    print(dashboard(root, values["no-open"] !== true));
+    return 0;
+  }
+  if (command === "status" && values.text === true) {
+    console.log(statusTable(root, values.work));
     return 0;
   }
   print(

@@ -655,10 +655,11 @@ function advance(
   }
 }
 
-export function readWork(
+// 작업의 사건과 그 사건에서 계산한 상태다. 기록을 읽기만 한다.
+export function readWorkEvents(
   root: string,
   work: string,
-): { state: WorkState; nextSeq: number } {
+): { state: WorkState; events: WorkEvent[] } {
   const file = eventsFile(root, work);
   if (!existsSync(file)) {
     throw new EngineError(
@@ -673,6 +674,14 @@ export function readWork(
     .map((line, index) => parseEvent(file, index, line));
   const state = reduce(file, events);
   if (state.id !== work) throw corrupt(file, "작업 ID가 폴더 이름과 다르다.");
+  return { state, events };
+}
+
+export function readWork(
+  root: string,
+  work: string,
+): { state: WorkState; nextSeq: number } {
+  const { state, events } = readWorkEvents(root, work);
   return { state, nextSeq: events.length + 1 };
 }
 

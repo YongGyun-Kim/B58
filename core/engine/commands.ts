@@ -45,6 +45,7 @@ import {
 } from "./features.ts";
 import { changesSince, headCommit, workChanges } from "./git.ts";
 import { CANCEL_REQUEST, takeGrant } from "./local.ts";
+import { progressOf, statusText } from "./progress.ts";
 import {
   appendEvent,
   listOpenWorks,
@@ -439,9 +440,11 @@ export function next(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
   refuseCancelled(state);
   const target = { id: state.id, title: state.title };
+  const progress = progressOf(state);
   if (state.current === null) {
     return {
       work: target,
+      progress,
       done: true,
       completedAt: state.completedAt,
       summary: describeCompletion(root, state),
@@ -458,6 +461,7 @@ export function next(root: string, work: string | undefined) {
       state.stages.findIndex((item) => item.id === DESIGN_STAGE);
   return {
     work: target,
+    progress,
     done: false,
     stage: { id: stage.id, title: stage.title },
     instruction: stage.instruction,
@@ -772,6 +776,7 @@ export function cancel(
     const title = stages.find((stage) => stage.id === current)?.title;
     return {
       work: { id: state.id, title: state.title },
+      progress: progressOf(readWork(root, state.id).state),
       stage: { id: current, title: title ?? current },
       reason: reason.trim(),
       documents: hashDocuments(root, state.id).map((document) => document.path),
@@ -883,8 +888,11 @@ export function report(root: string, work: string | undefined) {
     return written;
   });
 
+  // 단계가 넘어갔거나 다시 열렸으면 진행 상황도 바뀐다. 기록을 쓴 뒤의 상태로 계산한다.
+  const after = readWork(root, state.id).state;
   const result = {
     work: { id: state.id, title: state.title },
+    progress: progressOf(after),
     stage: { id: stage.id, title: stage.title },
     passed,
     checks: runs.map((run, index) => ({
@@ -934,7 +942,6 @@ export function report(root: string, work: string | undefined) {
             ),
     };
   }
-  const after = readWork(root, state.id).state;
   const following = after.current;
   return {
     ...result,
@@ -1050,4 +1057,10 @@ export function status(root: string, work: string | undefined) {
     };
   });
   return { root, works };
+}
+
+// b58 status --text가 출력하는 사람용 표다. 기록을 읽기만 한다.
+export function statusTable(root: string, work: string | undefined): string {
+  const ids = work === undefined ? listWorks(root) : [work];
+  return statusText(ids.map((id) => readWork(root, id).state));
 }
