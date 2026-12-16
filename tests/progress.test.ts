@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dashboardData, type DashboardData } from "../core/engine/dashboard.ts";
 import { engineCalls } from "../core/engine/hooks.ts";
+import { WORK_ID } from "../core/engine/record.ts";
 import {
   b58,
   callsCancel,
@@ -384,7 +385,6 @@ test("대시보드의 데이터는 단계마다 상태, 머문 시간, 실패한
   expect(data.generatedAt).toBe(now.toISOString());
   const [work] = data.works;
   expect(work).toMatchObject({
-    anchor: "work-1",
     id: "reopened",
     phase: "open",
     phaseLabel: "열림",
@@ -732,6 +732,37 @@ test("보드는 열린 작업을 지금 단계의 칸에, 닫힌 작업을 끝�
   expect(work("finished-a")?.stage).toBeNull();
 });
 
+test("작업이 많아도 칸마다 모든 작업을 최근 것부터 담는다. 나눠 보여 주는 것은 화면이 한다", () => {
+  const ids = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${prefix}-${index + 1}`);
+  // 끝난 작업은 번호가 클수록 나중에 끝났다. 그만둔 작업도 같다.
+  ids("done", 12).forEach((id, index) => {
+    writeEvents(id, [
+      started(id, "끝난 작업", [REQ, DEV]),
+      reported(1, REQ, true),
+      reported(10 + index, DEV, true),
+    ]);
+  });
+  ids("stop", 7).forEach((id, index) => {
+    writeEvents(id, [started(id, "그만둔 작업"), cancelled(30 + index, REQ)]);
+  });
+  ids("open", 8).forEach((id, index) => {
+    writeEvents(id, [
+      started(id, "열린 작업"),
+      reported(40 + index, REQ, true),
+    ]);
+  });
+
+  const data = dashboardData(project, new Date(at(59)));
+  const column = (title: string) =>
+    data.columns.find((item) => item.title === title)?.works;
+
+  expect(data.works).toHaveLength(27);
+  expect(column("설계")).toEqual(ids("open", 8).reverse());
+  expect(column("끝남")).toEqual(ids("done", 12).reverse());
+  expect(column("그만둠")).toEqual(ids("stop", 7).reverse());
+});
+
 test("다시 연 단계의 카드는 다시 연 시각부터 그 칸에 머문다", () => {
   writeReopenedWork();
 
@@ -765,6 +796,60 @@ test("기록의 HTML 태그와 </script>는 데이터로만 들어가고 페이�
   );
   expect(script).toContain("textContent");
   expect(html).not.toMatch(/(?:src|href)=["']?(?:https?:)?\/\//i);
+});
+
+function pageScript(html: string): string {
+  return /<script>([^]*?)<\/script>/.exec(html)?.[1] ?? "";
+}
+
+test("작업의 자세한 내용은 다이얼로그로 연다. 인라인 이벤트 처리기를 쓰지 않는다", () => {
+  writeHostileWork();
+
+  run(project, ["dashboard", "--no-open"]);
+  const { html } = readDashboard();
+  const script = pageScript(html);
+  // 데이터 블록을 뺀 페이지다. 데이터에는 기록의 글이 그대로 들어 있다.
+  const page = html.replace(
+    /<script type="application\/json"[^]*?<\/script>/,
+    "",
+  );
+
+  expect(script).toContain('el("dialog", "sheet")');
+  expect(script).toContain("showModal()");
+  expect(script).toContain(
+    'setAttribute("aria-labelledby", "sheet-id sheet-title")',
+  );
+  expect(script).toContain('addEventListener("close", closed)');
+  expect(script).not.toContain("#work-");
+  expect(page).not.toMatch(/\son[a-z]+\s*=/i);
+  expect(page).not.toMatch(/javascript:/i);
+});
+
+test("주소의 해시는 작업 ID 규칙에 맞는 모양만 작업 ID로 읽는다", () => {
+  startDeveloping(project, "add-login", "로그인");
+
+  run(project, ["dashboard", "--no-open"]);
+  const script = pageScript(readDashboard().html);
+  const source = /var WORK_HASH = \/(.+)\/;/.exec(script)?.[1] ?? "";
+  const hash = new RegExp(source);
+
+  // 엔진의 작업 ID 규칙이 바뀌면 브라우저 스크립트의 확인도 함께 바꾼다.
+  expect(source).toBe(`^#work=(${WORK_ID.source.slice(1, -1)})$`);
+  expect(hash.exec("#work=add-login")?.[1]).toBe("add-login");
+  for (const bad of [
+    "#work=Add-Login",
+    "#work=add_login",
+    "#work=%3Cimg%3E",
+    "#work=../add-login",
+    "#work=add-login/x",
+    "#work=add-login%0A",
+    `#work=${"a".repeat(41)}`,
+    "#work=",
+    "#work-1",
+    "#add-login",
+  ]) {
+    expect(hash.test(bad)).toBe(false);
+  }
 });
 
 test("보드는 보기 전용이다. 카드를 끌 수 있게 보이거나 끌기를 받는 코드가 없다", () => {
