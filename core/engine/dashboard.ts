@@ -3,6 +3,7 @@ import { readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { renderDashboard } from "./dashboard-page.ts";
 import { builtinCheckIds } from "./definitions.ts";
+import { DESIGN_STAGE } from "./design.ts";
 import { listEntrances } from "./features.ts";
 import { ensureLocalDir } from "./local.ts";
 import {
@@ -83,6 +84,12 @@ export type DashboardWork = {
   enteredAt: string;
   // 지금 단계에서 사용자의 승인을 기다리는지다. awaitingApprovalOf가 기록으로 판단한다.
   awaitingApproval: boolean;
+  // 작업 전체에서 센 실패한 보고의 수다. 단계마다 센 failedReports의 합이다. 보드의 "실패 있음" 필터가 쓴다(D39).
+  failedReports: number;
+  // 설계 단계의 상태가 완료인지다. 설계를 건너뛰었거나, 다시 열려 진행 중이거나, 설계 단계가 없는 작업은 false다.
+  designed: boolean;
+  // 마지막 기록의 시각이다. 엔진은 닫힌 작업에 기록을 더하지 않으므로 닫힌 작업은 닫힌 시각과 같다. 보드의 기간 필터가 쓴다.
+  lastEventAt: string;
   stages: DashboardStage[];
   entries: DashboardEntry[];
   documents: DashboardLink[];
@@ -330,6 +337,8 @@ function describeWork(
   const timings = timingsOf(events, ids, now, approvalChecks);
   const first = events[0];
   const phase = phaseOf(state);
+  let failedReports = 0;
+  for (const timing of timings.values()) failedReports += timing.failedReports;
   return {
     id: state.id,
     title: state.title,
@@ -342,6 +351,9 @@ function describeWork(
     endedAt: endedAt(state),
     enteredAt: enteredAtOf(state, events),
     awaitingApproval: awaitingApprovalOf(events, approvalChecks),
+    failedReports,
+    designed: stageView(state, DESIGN_STAGE) === "completed",
+    lastEventAt: events.at(-1)?.at ?? state.startedAt,
     stages: ids.map((id) => {
       const status = stageView(state, id);
       const timing = timings.get(id);
