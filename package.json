@@ -9,7 +9,7 @@
   },
   "scripts": {
     "b58": "bun core/engine/cli.ts",
-    "test": "bun test",
+    "test": "bun test --parallel",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
