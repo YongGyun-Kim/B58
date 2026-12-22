@@ -1,0 +1,51 @@
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  font-family: system-ui, sans-serif;
+  color: #1f2328;
+  background: #f6f8fa;
+}
+
+main {
+  width: 360px;
+  text-align: center;
+}
+
+h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+#time {
+  margin: 8px 0 24px;
+  font-size: 96px;
+  font-variant-numeric: tabular-nums;
+}
+
+.controls {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+button {
+  padding: 10px 20px;
+  font: inherit;
+  cursor: pointer;
+}
+
+fieldset {
+  display: flex;
+  justify-content: space-between;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+}
+
+input {
+  display: block;
+  width: 80px;
+  margin-top: 4px;
+  font: inherit;
+}
