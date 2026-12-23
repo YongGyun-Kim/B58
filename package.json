@@ -2,6 +2,7 @@
   "name": "b58",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "제품 개발 워크플로우 엔진. 단계를 지시하고, 완료를 증거로 판정하고, 상태를 파일에 저장한다.",
   "bin": {
