@@ -1,0 +1,93 @@
+import { useEffect, useState, type SubmitEvent } from 'react'
+
+type Todo = { id: number; text: string; done: boolean }
+
+const STORAGE_KEY = 'todos'
+
+function isTodo(value: unknown): value is Todo {
+  const todo = value as Partial<Todo> | null
+  return (
+    typeof todo?.id === 'number' &&
+    typeof todo.text === 'string' &&
+    typeof todo.done === 'boolean'
+  )
+}
+
+// 저장된 값을 할 일 목록으로 읽을 수 없으면 빈 목록으로 시작한다.
+function loadTodos(): Todo[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
+    if (!Array.isArray(value) || !value.every(isTodo)) return []
+    return value.map(({ id, text }) => ({ id, text, done: false }))
+  } catch {
+    return []
+  }
+}
+
+function App() {
+  const [todos, setTodos] = useState(loadTodos)
+  const [text, setText] = useState('')
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(todos))
+  }, [todos])
+
+  // 다른 탭의 변경을 반영하지 않으면 다음 저장 때 그 변경을 덮어쓴다.
+  // storage 이벤트의 key가 null이면 저장소 전체를 비운 것이다.
+  useEffect(() => {
+    function syncTodos(event: StorageEvent) {
+      if (event.key === STORAGE_KEY || event.key === null) {
+        setTodos(loadTodos())
+      }
+    }
+    window.addEventListener('storage', syncTodos)
+    return () => window.removeEventListener('storage', syncTodos)
+  }, [])
+
+  function addTodo(event: SubmitEvent) {
+    event.preventDefault()
+    const trimmed = text.trim()
+    if (!trimmed) return
+    const id = Math.max(0, ...todos.map((todo) => todo.id)) + 1
+    setTodos([...todos, { id, text: trimmed, done: false }])
+    setText('')
+  }
+
+  function toggleTodo(id: number) {
+    setTodos(
+      todos.map((todo) =>
+        todo.id === id ? { ...todo, done: !todo.done } : todo,
+      ),
+    )
+  }
+
+  return (
+    <main>
+      <h1>할 일</h1>
+      <form className="todo-form" onSubmit={addTodo}>
+        <input
+          aria-label="할 일"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <button type="submit">추가</button>
+      </form>
+      <ul className="todo-list">
+        {todos.map((todo) => (
+          <li key={todo.id}>
+            <label>
+              <input
+                type="checkbox"
+                checked={todo.done}
+                onChange={() => toggleTodo(todo.id)}
+              />
+              <span>{todo.text}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+    </main>
+  )
+}
+
+export default App

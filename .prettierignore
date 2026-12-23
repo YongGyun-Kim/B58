@@ -4,3 +4,4 @@ ref/
 core/guardrails/
 dist/
 bun.lock
+trials/
