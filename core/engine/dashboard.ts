@@ -28,6 +28,7 @@ import {
   type WorkEvent,
   type WorkState,
 } from "./record.ts";
+import { ADVICE_LABELS, describeStuck } from "./retry.ts";
 import { WORK_DOCS_DIR } from "./spec.ts";
 import { VERSION } from "./version.ts";
 
@@ -60,7 +61,7 @@ export type DashboardStage = {
   failedChecks: string[];
 };
 
-// 승인 요청, 승인, 건너뜀, 다시 열림, 검증 판정, 그만둠의 기록이다. 시각 순서다.
+// 승인 요청, 승인, 건너뜀, 다시 열림, 검증 판정, 판단, 답 대기, 이어서 함, 그만둠의 기록이다. 시각 순서다.
 export type DashboardEntry = {
   at: string;
   stage: string;
@@ -84,6 +85,8 @@ export type DashboardWork = {
   enteredAt: string;
   // 지금 단계에서 사용자의 승인을 기다리는지다. awaitingApprovalOf가 기록으로 판단한다.
   awaitingApproval: boolean;
+  // 같은 검사가 거듭 실패해서 멈췄고 사용자의 답을 기다리는지다. 승인 대기와 겹치지 않는다.
+  awaitingAnswer: boolean;
   // 작업 전체에서 센 실패한 보고의 수다. 단계마다 센 failedReports의 합이다. 보드의 "실패 있음" 필터가 쓴다(D39).
   failedReports: number;
   // 설계 단계의 상태가 완료인지다. 설계를 건너뛰었거나, 다시 열려 진행 중이거나, 설계 단계가 없는 작업은 false다.
@@ -248,43 +251,65 @@ function enteredAtOf(state: WorkState, events: WorkEvent[]): string {
   return moves.at(-1)?.at ?? state.startedAt;
 }
 
+// 작업을 멈춤 상태로 만든 사건이면 그 사건의 줄 바로 뒤에 답 대기 줄을 둔다.
 function entriesOf(
   events: WorkEvent[],
+  holds: WorkState["holds"],
   title: (stage: string) => string,
 ): DashboardEntry[] {
   return events.flatMap((event): DashboardEntry[] => {
-    if (event.type === "work-started") return [];
-    const base = { at: event.at, stage: title(event.stage), problems: [] };
-    if (event.type === "approval-requested") {
-      return [{ ...base, label: "승인 요청", text: null }];
-    }
-    if (event.type === "stage-approved") {
-      return [{ ...base, label: "승인", text: null }];
-    }
-    if (event.type === "stage-skipped") {
-      return [{ ...base, label: "건너뜀", text: event.reason }];
-    }
-    if (event.type === "stage-reopened") {
-      const label = `다시 열림 (${title(event.stage)}에서)`;
-      return [
-        { ...base, stage: title(event.target), label, text: event.reason },
-      ];
-    }
-    if (event.type === "work-cancelled") {
-      return [{ ...base, label: "그만둠", text: event.reason }];
-    }
-    if (event.type === "stage-reported") return [];
-    const count = (result: string) =>
-      event.criteria.filter((item) => item.result === result).length;
+    const hold = holds.find((item) => item.seq === event.seq);
+    const entries = entriesOfEvent(event, title);
+    if (hold === undefined) return entries;
+    const stage = title(hold.stage);
+    const text = describeStuck(hold.checks);
     return [
-      {
-        ...base,
-        label: `검증 판정: ${VERDICT_LABELS[event.verdict]}`,
-        text: `기준 통과 ${count("pass")}, 실패 ${count("fail")}, 확인 못 함 ${count("unverified")}`,
-        problems: event.problems,
-      },
+      ...entries,
+      { at: hold.at, stage, label: "답 대기", text, problems: [] },
     ];
   });
+}
+
+function entriesOfEvent(
+  event: WorkEvent,
+  title: (stage: string) => string,
+): DashboardEntry[] {
+  if (event.type === "work-started") return [];
+  const base = { at: event.at, stage: title(event.stage), problems: [] };
+  if (event.type === "approval-requested") {
+    return [{ ...base, label: "승인 요청", text: null }];
+  }
+  if (event.type === "stage-approved") {
+    return [{ ...base, label: "승인", text: null }];
+  }
+  if (event.type === "stage-skipped") {
+    return [{ ...base, label: "건너뜀", text: event.reason }];
+  }
+  if (event.type === "stage-reopened") {
+    const label = `다시 열림 (${title(event.stage)}에서)`;
+    return [{ ...base, stage: title(event.target), label, text: event.reason }];
+  }
+  if (event.type === "work-cancelled") {
+    return [{ ...base, label: "그만둠", text: event.reason }];
+  }
+  if (event.type === "advice-recorded") {
+    const label = `판단: ${ADVICE_LABELS[event.advice]}`;
+    return [{ ...base, label, text: event.cause === "" ? null : event.cause }];
+  }
+  if (event.type === "retry-resumed") {
+    return [{ ...base, label: "이어서 함", text: null }];
+  }
+  if (event.type === "stage-reported") return [];
+  const count = (result: string) =>
+    event.criteria.filter((item) => item.result === result).length;
+  return [
+    {
+      ...base,
+      label: `검증 판정: ${VERDICT_LABELS[event.verdict]}`,
+      text: `기준 통과 ${count("pass")}, 실패 ${count("fail")}, 확인 못 함 ${count("unverified")}`,
+      problems: event.problems,
+    },
+  ];
 }
 
 // 경로의 마디마다 퍼센트 인코딩한다. encodeURIComponent가 남기는 !'()*도 바꾼다.
@@ -351,6 +376,8 @@ function describeWork(
     endedAt: endedAt(state),
     enteredAt: enteredAtOf(state, events),
     awaitingApproval: awaitingApprovalOf(events, approvalChecks),
+    awaitingAnswer:
+      state.current !== null && state.retry.status === "needs-user",
     failedReports,
     designed: stageView(state, DESIGN_STAGE) === "completed",
     lastEventAt: events.at(-1)?.at ?? state.startedAt,
@@ -370,7 +397,7 @@ function describeWork(
         failedChecks: timing?.failedChecks ?? [],
       };
     }),
-    entries: entriesOf(events, title),
+    entries: entriesOf(events, state.holds, title),
     documents: documentLinks(root, state.id),
     // 기능 지도의 "바꾼 작업"에 이 작업 ID가 있는 지도다. 기능 지도 검사가 이 작업이 바꾼 지도에 ID를 쓰게 한다.
     maps: maps

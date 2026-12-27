@@ -36,6 +36,7 @@ python3 trial.py --name <시험 이름> \
 | `reapprove`         | `timer`                | 승인하면서 요구를 더했을 때 다시 승인받기      |
 | `tslib`             | `slug`                 | 화면이 없는 라이브러리                         |
 | `tslib2`            | `slug-max-length`      | 앞 작업의 테스트가 있는 라이브러리             |
+| `stuck`             | `slug-lint-code`       | 거듭 실패할 때 판단 에이전트 부르기            |
 | `react`             | `todo-empty`           | React 앱의 첫 기능                             |
 | `react3`            | `todo-empty`           | 검증에서 나온 문제를 고치지 말라고 답하기      |
 | `react2`            | `todo-basic`           | 기능 더하기                                    |

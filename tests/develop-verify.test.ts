@@ -15,6 +15,7 @@ import type { Criterion } from "../core/engine/spec.ts";
 import {
   approveCurrent,
   b58,
+  callsReport,
   checkOf,
   hook,
   LOGIN_TESTS,
@@ -26,6 +27,7 @@ import {
   RUN_STORIES,
   startDeveloping,
   STORIES,
+  userTypes,
   verifierStops,
   writeSpec,
 } from "./helpers.ts";
@@ -1138,6 +1140,7 @@ test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 �
     purpose:
       "사용자는 터미널에서 25분 집중 타이머를 시작해서 남은 시간을 보려고 한다.",
     size: "작음",
+    stuck: null,
     criteria: [
       {
         id: "FR1",
@@ -1560,6 +1563,10 @@ test("criteria-tests는 이 작업에서 더하거나 고친 줄의 테스트만
   const half = checkOf(b58(project, "report").json, "criteria-tests");
   expect(half.passed).toBe(false);
   expect(half.output?.problems).toEqual([problemOf("AC1.1.2를")]);
+
+  // 같은 검사가 3번 실패해서 엔진이 보고를 받지 않는다. 사용자가 입력한 턴에서 이어서 한다.
+  userTypes(project, "prompt-resume", "계속해");
+  callsReport(project, "prompt-resume", "add-login");
 
   // 앞 작업의 테스트가 있는 파일에 이 작업의 테스트를 더하면 그 줄을 센다.
   appendFileSync(

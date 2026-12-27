@@ -169,7 +169,11 @@ test(
 
     expect(result.code).toBe(0);
     const source = join(ROOT, "harness", "claude");
-    for (const path of ["skills/b58/SKILL.md", "agents/b58-verifier.md"]) {
+    for (const path of [
+      "skills/b58/SKILL.md",
+      "agents/b58-advisor.md",
+      "agents/b58-verifier.md",
+    ]) {
       expect(readFileSync(join(project, ".claude", path), "utf8")).toBe(
         readFileSync(join(source, path), "utf8"),
       );

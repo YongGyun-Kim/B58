@@ -11,6 +11,17 @@ import {
 import { dirname, join } from "node:path";
 import { builtinCheckIds } from "./definitions.ts";
 import { EngineError, isRecord, isStringArray } from "./errors.ts";
+import {
+  afterAdvice,
+  afterFailedReport,
+  afterResume,
+  isAdvice,
+  newRetry,
+  stuckChecks,
+  type Advice,
+  type RetryState,
+  type StuckCheck,
+} from "./retry.ts";
 import { isSpecSnapshot, type SpecSnapshot } from "./snapshot.ts";
 
 export const RECORD_DIR = ".b58";
@@ -147,6 +158,31 @@ export type WorkCancelled = {
   origin: PromptOrigin;
 };
 
+// 판단 에이전트가 끝났다. 거듭 실패한 검사의 원인과 다음에 할 일이다.
+export type AdviceRecorded = {
+  seq: number;
+  at: string;
+  type: "advice-recorded";
+  stage: string;
+  advice: Advice;
+  cause: string;
+  attempt: string;
+  check: string;
+  agent: string | null;
+  evidence: string;
+};
+
+// 판단 대기나 멈춤에서 사용자가 직접 입력한 턴에 b58 report를 실행했다. 실패 수를 처음부터 다시 센다.
+export type RetryResumed = {
+  seq: number;
+  at: string;
+  type: "retry-resumed";
+  stage: string;
+  session: string;
+  prompt: string;
+  origin: PromptOrigin;
+};
+
 export type WorkEvent =
   | WorkStarted
   | StageReported
@@ -155,6 +191,8 @@ export type WorkEvent =
   | StageApproved
   | StageSkipped
   | StageReopened
+  | AdviceRecorded
+  | RetryResumed
   | WorkCancelled;
 
 export type StageStatus =
@@ -186,6 +224,10 @@ export type WorkState = {
   // 이 작업에 기록된 모든 판정의 문제다. 기록 순서대로 쌓는다. verification은 보고 한 번에 쓰이고 지워지므로 따로 둔다.
   verificationProblems: string[];
   reportsWithoutVerdict: number;
+  // 지금 단계에서 거듭 실패한 검사와 판단이다.
+  retry: RetryState;
+  // 작업이 멈춤 상태가 된 기록이다. 이어서 해도 지우지 않는다.
+  holds: { seq: number; at: string; stage: string; checks: StuckCheck[] }[];
   approvalRequest: {
     seq: number;
     at: string;
@@ -492,6 +534,42 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
       return { seq, at, type, stage, target, reason, conditions };
     }
   }
+  if (data.type === "advice-recorded") {
+    const { stage, advice, cause, attempt, check, agent, evidence } = data;
+    if (
+      typeof stage === "string" &&
+      isAdvice(advice) &&
+      typeof cause === "string" &&
+      typeof attempt === "string" &&
+      typeof check === "string" &&
+      (typeof agent === "string" || agent === null) &&
+      typeof evidence === "string"
+    ) {
+      return {
+        seq,
+        at,
+        type: "advice-recorded",
+        stage,
+        advice,
+        cause,
+        attempt,
+        check,
+        agent,
+        evidence,
+      };
+    }
+  }
+  if (data.type === "retry-resumed") {
+    const { stage, session, prompt, origin } = data;
+    if (
+      typeof stage === "string" &&
+      typeof session === "string" &&
+      typeof prompt === "string" &&
+      isPromptOrigin(origin)
+    ) {
+      return { seq, at, type: "retry-resumed", stage, session, prompt, origin };
+    }
+  }
   if (data.type === "work-cancelled") {
     const { stage, reason, session, prompt, origin } = data;
     if (
@@ -507,6 +585,16 @@ function parseEvent(file: string, index: number, line: string): WorkEvent {
     }
   }
   throw corrupt(file, `${where}의 형식이 맞지 않는다.`);
+}
+
+// 새 상태가 멈춤이면 멈춘 기록도 남긴다.
+function moveRetry(state: WorkState, stage: string, next: RetryState): void {
+  const stopped =
+    next.status === "needs-user" && state.retry.status !== "needs-user";
+  state.retry = next;
+  if (stopped && next.since !== null) {
+    state.holds.push({ ...next.since, stage, checks: stuckChecks(next) });
+  }
 }
 
 function reduce(file: string, events: WorkEvent[]): WorkState {
@@ -532,6 +620,8 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     verification: null,
     verificationProblems: [],
     reportsWithoutVerdict: 0,
+    retry: newRetry(),
+    holds: [],
     approvalRequest: null,
     requests: [],
     approval: null,
@@ -576,6 +666,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
         item.completedAt = null;
       });
       state.current = target;
+      state.retry = newRetry();
       state.reopened.push({
         stage: target,
         from: stage,
@@ -591,6 +682,14 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
       state.verificationProblems.push(...verification.problems);
       continue;
     }
+    if (event.type === "advice-recorded") {
+      moveRetry(state, event.stage, afterAdvice(state.retry, event));
+      continue;
+    }
+    if (event.type === "retry-resumed") {
+      moveRetry(state, event.stage, afterResume(state.retry));
+      continue;
+    }
     if (event.type === "approval-requested") {
       const { seq, at, stage, documents, snapshot } = event;
       state.approvalRequest = { seq, at, stage, documents };
@@ -600,8 +699,9 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
     if (event.type === "stage-approved") {
       const { at, stage, documents, origin, snapshot } = event;
       state.approval = { at, stage, documents, origin, snapshot };
-      // 승인받은 문서가 바뀌었으니 판정도 새로 받는다. 판정 없이 실패한 보고의 수를 다시 센다.
+      // 승인받은 문서가 바뀌었으니 판정도 새로 받는다. 판정 없이 실패한 보고와 거듭 실패한 검사를 다시 센다.
       state.reportsWithoutVerdict = 0;
+      state.retry = newRetry();
       continue;
     }
     const { at, stage, passed, checks } = event;
@@ -620,6 +720,7 @@ function reduce(file: string, events: WorkEvent[]): WorkState {
         state.reportsWithoutVerdict =
           verdict === "incomplete" ? state.reportsWithoutVerdict + 1 : 0;
       }
+      moveRetry(state, stage, afterFailedReport(state.retry, event, verdict));
       continue;
     }
     state.reportsWithoutVerdict = 0;
@@ -645,6 +746,7 @@ function advance(
     throw corrupt(file, `단계 목록에 없는 단계다: ${stage}`);
   done.status = status;
   done.completedAt = at;
+  state.retry = newRetry();
   const following = state.stages[index + 1];
   if (following === undefined) {
     state.current = null;

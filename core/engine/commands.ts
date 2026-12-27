@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { describeAppCli } from "./app-cli.ts";
 import {
   approvalStatus,
@@ -46,6 +48,12 @@ import {
 import { changesSince, headCommit, workChanges } from "./git.ts";
 import { CANCEL_REQUEST, takeGrant } from "./local.ts";
 import { progressOf, statusText } from "./progress.ts";
+import {
+  describeRetry,
+  stuckReports,
+  type ParsedAdvice,
+  type RetryOutput,
+} from "./retry.ts";
 import {
   appendEvent,
   listOpenWorks,
@@ -436,6 +444,14 @@ function describeApproval(state: WorkState, documents: DocumentRef[]) {
   };
 }
 
+function hasDesign(root: string, state: WorkState): boolean {
+  return existsSync(join(root, documentPaths(state.id).design));
+}
+
+function retryOf(root: string, state: WorkState): RetryOutput | null {
+  return describeRetry(state.id, state.retry, hasDesign(root, state));
+}
+
 export function next(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
   refuseCancelled(state);
@@ -455,6 +471,7 @@ export function next(root: string, work: string | undefined) {
   const last = state.lastReport;
   const written = approvalDocuments(root, state);
   const design = describeDesign(root, state);
+  const retry = retryOf(root, state);
   const beforeDesign =
     design !== null &&
     state.stages.findIndex((item) => item.id === stage.id) <
@@ -464,6 +481,7 @@ export function next(root: string, work: string | undefined) {
     progress,
     done: false,
     stage: { id: stage.id, title: stage.title },
+    retry,
     instruction: stage.instruction,
     checks: checks.map((check) =>
       "builtin" in check ? check : planCommand(root, check, facts.automated),
@@ -511,6 +529,7 @@ export function next(root: string, work: string | undefined) {
       : {}),
     lastAttempt: last !== null && last.stage === stage.id ? last : null,
     after:
+      retry?.next ??
       "일을 마치면 b58 report를 실행한다. 엔진이 검사를 실행하고 이 단계의 완료를 판정한다.",
   };
 }
@@ -808,9 +827,51 @@ function explainFailure(failed: CheckRun[]): string {
     .join(" ");
 }
 
+// 판단 대기와 멈춤에서는 사용자가 직접 입력한 턴의 보고만 받는다. 받으면 실패 수를 처음부터 다시 센다.
+// 그 확인은 승인과 같이 PreToolUse 훅이 한다.
+function resumeRetry(
+  root: string,
+  opened: { state: WorkState; nextSeq: number },
+): { state: WorkState; nextSeq: number } {
+  if (opened.state.retry.since === null) return opened;
+  const work = opened.state.id;
+  return withWorkLock(root, work, () => {
+    const { state, nextSeq } = readWork(root, work);
+    const { since } = state.retry;
+    const stage = openStage(state);
+    if (since === null) return { state, nextSeq };
+    const grant = takeGrant(root, work);
+    if (grant === null || grant.request !== since.seq) {
+      const waitsForUser = state.retry.status === "needs-user";
+      throw new EngineError(
+        waitsForUser ? "answer-needed" : "advice-needed",
+        waitsForUser
+          ? "작업이 멈춤 상태라서 검사를 실행하지 않았다. 사용자의 답을 기다린다."
+          : "같은 검사가 거듭 실패해서 검사를 실행하지 않았다. 판단 에이전트의 판단을 기다린다.",
+        retryOf(root, state)?.next ?? "",
+      );
+    }
+    appendEvent(root, work, {
+      seq: nextSeq,
+      at: new Date().toISOString(),
+      type: "retry-resumed",
+      stage,
+      session: grant.session,
+      prompt: grant.prompt,
+      origin: grant.origin,
+    });
+    return readWork(root, work);
+  });
+}
+
 export function report(root: string, work: string | undefined) {
-  const { state, nextSeq } = resolveWork(root, work);
-  const { stage, checks } = resolveStage(root, openStage(state), state);
+  const opened = resolveWork(root, work);
+  const { stage, checks } = resolveStage(
+    root,
+    openStage(opened.state),
+    opened.state,
+  );
+  const { state, nextSeq } = resumeRetry(root, opened);
   const { runs, request: asked } = runChecks(root, state, stage.id, checks);
   const passed = runs.every((run) => run.passed);
   const specPassed = runs.some(
@@ -890,6 +951,7 @@ export function report(root: string, work: string | undefined) {
 
   // 단계가 넘어갔거나 다시 열렸으면 진행 상황도 바뀐다. 기록을 쓴 뒤의 상태로 계산한다.
   const after = readWork(root, state.id).state;
+  const retry = retryOf(root, after);
   const result = {
     work: { id: state.id, title: state.title },
     progress: progressOf(after),
@@ -909,6 +971,7 @@ export function report(root: string, work: string | undefined) {
   if (reopen !== null) {
     return {
       ...result,
+      retry,
       waitingFor: null,
       review: null,
       nextStage: DESIGN_STAGE,
@@ -927,24 +990,32 @@ export function report(root: string, work: string | undefined) {
       "status" in approval &&
       onlyApproval &&
       (request !== null || approval.status === "waiting");
+    const fix =
+      approval !== undefined && "next" in approval && onlyApproval
+        ? approval.next
+        : explainFailure(runs.filter((run) => !run.passed && run !== approval));
+    // 판단 대기와 멈춤에서는 고치지 않으므로 검사의 안내를 주지 않는다.
+    const guide =
+      retry === null || onlyApproval
+        ? fix
+        : retry.status === "retrying"
+          ? `${fix} ${retry.next}`
+          : retry.next;
     return {
       ...result,
+      retry: retry === null ? null : { ...retry, next: guide },
       waitingFor: waiting ? ("approval" as const) : null,
       review:
         waiting && uses(checks, "spec-format")
           ? describeReview(root, state)
           : null,
-      next:
-        approval !== undefined && "next" in approval && onlyApproval
-          ? approval.next
-          : explainFailure(
-              runs.filter((run) => !run.passed && run !== approval),
-            ),
+      next: guide,
     };
   }
   const following = after.current;
   return {
     ...result,
+    retry,
     waitingFor: null,
     review: null,
     nextStage: following,
@@ -961,10 +1032,26 @@ export function report(root: string, work: string | undefined) {
   };
 }
 
+// 판단 에이전트가 읽을 막힌 검사와 증거 파일이다. 막힌 검사가 없으면 null이다.
+function describeStuckWork(root: string, state: WorkState) {
+  const checks = stuckReports(state.retry);
+  if (checks.length === 0) return null;
+  return {
+    status: state.retry.status,
+    checks,
+    design: {
+      exists: hasDesign(root, state),
+      path: documentPaths(state.id).design,
+    },
+  };
+}
+
 export function brief(root: string, work: string | undefined) {
   const { state } = resolveWork(root, work);
   const spec = summarizeSpec(root, state.id);
-  if (spec === null) {
+  const stuck = describeStuckWork(root, state);
+  // 막힌 검사가 문서의 형식 검사여도 판단 에이전트가 증거를 읽을 수 있게 한다.
+  if (spec === null && stuck === null) {
     throw new EngineError(
       "spec-unavailable",
       `작업 ${state.id}의 요구사항 문서가 없거나 형식 검사를 통과하지 않는다.`,
@@ -972,11 +1059,13 @@ export function brief(root: string, work: string | undefined) {
     );
   }
   const changes = changedFilesOf(root, state);
+  const criteria = spec?.criteria ?? [];
   return {
     work: { id: state.id, title: state.title },
-    purpose: spec.purpose,
-    size: spec.size,
-    criteria: spec.criteria
+    purpose: spec?.purpose ?? null,
+    size: spec?.size ?? null,
+    stuck,
+    criteria: criteria
       .filter((criterion) => criterion.method === EXECUTION_CHECK)
       .map(({ id, requirements, given, when, then }) => ({
         id,
@@ -985,11 +1074,14 @@ export function brief(root: string, work: string | undefined) {
         when,
         then,
       })),
-    tests: idsWith(spec.criteria, AUTOMATED_TEST),
-    userChecks: idsWith(spec.criteria, USER_CHECK),
+    tests: idsWith(criteria, AUTOMATED_TEST),
+    userChecks: idsWith(criteria, USER_CHECK),
     // 사용자가 만들지 않기로 한 것과 가정이다. 검증 에이전트가 이것 때문에 생기는 문제를 판정에 넣지 않게 한다.
-    outOfScope: spec.outOfScope,
-    assumptions: spec.assumptions.map(({ id, text }) => ({ id, text })),
+    outOfScope: spec?.outOfScope ?? [],
+    assumptions: (spec?.assumptions ?? []).map(({ id, text }) => ({
+      id,
+      text,
+    })),
     // 앞의 검증 에이전트가 찾은 문제다. 새 검증 에이전트가 고친 쪽의 말 없이 직접 다시 확인한다.
     earlierProblems: state.verificationProblems,
     ...changes,
@@ -1029,6 +1121,36 @@ export function recordVerification(
       duplicated,
       outOfScope,
       problems,
+    });
+  });
+}
+
+export function recordAdvice(
+  root: string,
+  work: string,
+  { advice, cause, attempt, check }: Omit<ParsedAdvice, "work">,
+  agent: string | null,
+  message: string,
+): void {
+  withWorkLock(root, work, () => {
+    const { state, nextSeq } = readWork(root, work);
+    if (state.current === null || state.retry.status !== "needs-advice") return;
+    const evidence = writeEvidence(root, work, `${nextSeq}-advice.json`, {
+      advice,
+      agent,
+      message,
+    });
+    appendEvent(root, work, {
+      seq: nextSeq,
+      at: new Date().toISOString(),
+      type: "advice-recorded",
+      stage: state.current,
+      advice,
+      cause,
+      attempt,
+      check,
+      agent,
+      evidence,
     });
   });
 }

@@ -1,6 +1,6 @@
 import { join, relative, resolve, sep } from "node:path";
 import { approvalStatus, VERIFIER_AGENT } from "./checks.ts";
-import { recordVerification } from "./commands.ts";
+import { recordAdvice, recordVerification } from "./commands.ts";
 import { loadChecks, loadStages, stageHasBuiltin } from "./definitions.ts";
 import { isRecord } from "./errors.ts";
 import {
@@ -22,6 +22,7 @@ import {
   type WorkState,
 } from "./record.ts";
 import { approvalDocuments } from "./design.ts";
+import { ADVISOR_AGENT, parseAdvice } from "./retry.ts";
 import { EXECUTION_CHECK, summarizeSpec } from "./spec.ts";
 import { isHostPrompt, transcriptOrigin } from "./turn.ts";
 
@@ -87,6 +88,8 @@ const RESULTS: Record<string, CriterionResult> = {
 const DENY_RECORD_FILE = `${RECORD_DIR} 폴더의 파일은 엔진만 쓴다. 이 호출을 거부했다. 검사 명령을 바꿔야 하면 사용자에게 요청한다. 작업을 이어서 하려면 b58 next를 실행한다.`;
 const DENY_VERIFIER_FILE =
   "검증 에이전트는 프로젝트의 파일을 만들거나 고치지 않는다. 이 호출을 거부했다. 확인에 쓸 임시 파일은 프로젝트 밖의 임시 폴더에 만든다.";
+const DENY_ADVISOR_FILE =
+  "판단 에이전트는 프로젝트의 파일을 만들거나 고치지 않는다. 이 호출을 거부했다. 확인에 쓸 임시 파일은 프로젝트 밖의 임시 폴더에 만든다.";
 const DENY_RECORD_SHELL = `${RECORD_DIR}이 들어 있는 셸 명령을 거부했다. 기록을 읽을 때는 Read 도구나 b58 status를 쓴다.`;
 const DENY_HOOK_COMMAND =
   "b58 hook 명령은 하네스가 실행한다. 이 호출을 거부했다. 작업을 이어서 하려면 b58 next를 실행한다.";
@@ -100,6 +103,9 @@ const DENY_CANCEL =
   "b58 cancel 호출을 거부했다. 작업을 그만두는 것은 이 작업을 시작한 뒤에 사용자가 직접 입력한 턴에서만 기록한다. 이 턴은 그런 턴이 아니다. 그만둘지 사용자에게 묻고 멈춘다.";
 const DENY_CANCEL_HOST_TURN =
   "b58 cancel 호출을 거부했다. Claude Code의 대화 기록에 이 턴을 사람이 시작하지 않았다고 적혀 있다. 그만둘지 사용자에게 묻고 멈춘다.";
+const DENY_REPORT_BEFORE_ADVICE = `b58 report 호출을 거부했다. 같은 검사가 거듭 실패해서 판단 에이전트의 판단을 기다린다. 더 고치지 말고 ${ADVISOR_AGENT} 에이전트에게 작업 ID와 지금까지 해 본 시도만 넘긴다. 이미 넘겼으면 b58 next를 실행해서 판단을 읽는다.`;
+const DENY_REPORT_BEFORE_ANSWER =
+  "b58 report 호출을 거부했다. 작업이 멈춤 상태이고, 멈춘 뒤에 사용자가 직접 입력한 턴이 아니다. b58 next의 retry에 있는 막힌 검사와 원인을 사용자에게 보고하고 멈춘다.";
 
 function deny(reason: string): HookResult {
   return { code: 2, stderr: reason };
@@ -244,6 +250,25 @@ function confirmCancel(
   });
 }
 
+// 판단 대기와 멈춤에서는 그 상태가 된 뒤에 사용자가 입력한 턴이어야 한다. 다른 상태의 보고는 확인하지 않는다.
+function confirmReport(
+  root: string,
+  input: HookInput,
+  call: EngineCall,
+): string | null {
+  const target = targetOf(root, call);
+  const since = target?.retry.since ?? null;
+  if (target === undefined || since === null) return null;
+  const refusal =
+    target.retry.status === "needs-user"
+      ? DENY_REPORT_BEFORE_ANSWER
+      : DENY_REPORT_BEFORE_ADVICE;
+  return confirmTurn(root, input, target.id, since, {
+    untyped: refusal,
+    host: refusal,
+  });
+}
+
 function preToolUse(input: HookInput): HookResult {
   const place = rootOf(input);
   if (place === null) return ALLOW;
@@ -252,12 +277,10 @@ function preToolUse(input: HookInput): HookResult {
   if (tool !== null && FILE_TOOLS.includes(tool)) {
     const target = text(toolInput.file_path) ?? text(toolInput.notebook_path);
     if (target === null) return ALLOW;
-    // 검증 에이전트는 확인에 쓸 임시 파일만 쓴다. 프로젝트 안에는 쓰지 못한다.
-    if (
-      input.agent_type === VERIFIER_AGENT &&
-      isInside(place.root, place.cwd, target)
-    ) {
-      return deny(DENY_VERIFIER_FILE);
+    // 검증 에이전트와 판단 에이전트는 확인에 쓸 임시 파일만 쓴다. 프로젝트 안에는 쓰지 못한다.
+    if (isInside(place.root, place.cwd, target)) {
+      if (input.agent_type === VERIFIER_AGENT) return deny(DENY_VERIFIER_FILE);
+      if (input.agent_type === ADVISOR_AGENT) return deny(DENY_ADVISOR_FILE);
     }
     const record = join(place.root, RECORD_DIR);
     return isInside(record, place.cwd, target) ? deny(DENY_RECORD_FILE) : ALLOW;
@@ -280,6 +303,10 @@ function preToolUse(input: HookInput): HookResult {
   }
   for (const call of calls.filter((item) => item.name === "cancel")) {
     const refusal = confirmCancel(place.root, input, call);
+    if (refusal !== null) return deny(refusal);
+  }
+  for (const call of calls.filter((item) => item.name === "report")) {
+    const refusal = confirmReport(place.root, input, call);
     if (refusal !== null) return deny(refusal);
   }
   const session = input.session_id;
@@ -321,7 +348,7 @@ function stop(input: HookInput): HookResult {
     : [];
   if (tasks.some(isWaitedTask)) return ALLOW;
   const root = place.root;
-  // 사용자의 승인을 기다리는 작업 때문에는 막지 않는다. 승인받은 문서 그대로면 막는다.
+  // 사용자의 승인을 기다리는 작업과 멈춤 상태인 작업 때문에는 막지 않는다. 승인받은 문서 그대로면 막는다.
   const waitsForApproval = (state: WorkState): boolean =>
     state.current !== null &&
     stageHasBuiltin(state.current, "approval") &&
@@ -330,6 +357,7 @@ function stop(input: HookInput): HookResult {
     ({ state }) =>
       known.works.includes(state.id) &&
       state.current !== null &&
+      state.retry.status !== "needs-user" &&
       !waitsForApproval(state),
   );
   if (open.length === 0) return ALLOW;
@@ -449,7 +477,30 @@ export function parseVerdict(
   };
 }
 
+// 판단 대기 상태인 작업에만 기록한다. 답에 작업 줄이 없으면 그런 작업이 하나일 때만 그 작업이다.
+function advisorStop(input: HookInput): HookResult {
+  const place = rootOf(input);
+  if (place === null) return ALLOW;
+  const message = text(input.last_assistant_message) ?? "";
+  const { work, ...advice } = parseAdvice(message);
+  const waiting = listOpenWorks(place.root)
+    .map((item) => item.state)
+    .filter((state) => state.retry.status === "needs-advice");
+  const [only, ...others] = waiting;
+  const target =
+    work === null
+      ? others.length === 0
+        ? only
+        : undefined
+      : waiting.find((state) => state.id === work);
+  if (target === undefined) return ALLOW;
+  const agent = text(input.agent_id);
+  recordAdvice(place.root, target.id, advice, agent, message);
+  return ALLOW;
+}
+
 function subagentStop(input: HookInput): HookResult {
+  if (input.agent_type === ADVISOR_AGENT) return advisorStop(input);
   if (input.agent_type !== VERIFIER_AGENT) return ALLOW;
   const place = rootOf(input);
   if (place === null) return ALLOW;
@@ -487,7 +538,7 @@ function userPromptSubmit(input: HookInput): HookResult {
   if (place === null || !isSessionId(session)) return ALLOW;
   if (prompt === null || id === null || isHostPrompt(prompt)) return ALLOW;
   if (text(input.agent_id) !== null) return ALLOW;
-  // 승인(b58 approve)과 그만두기(b58 cancel)가 이 기록을 쓴다. 둘 다 열린 작업에만 쓰는 명령이다.
+  // 승인(b58 approve), 그만두기(b58 cancel), 이어서 하기(b58 report)가 이 기록을 쓴다. 모두 열린 작업에만 쓰는 명령이다.
   if (listOpenWorks(place.root).length === 0) return ALLOW;
   const known = readSession(place.root, session);
   const at = new Date().toISOString();
