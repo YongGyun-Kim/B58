@@ -38,6 +38,8 @@ const NEXT_WRAPPERS = new Set([
   "error",
   "not-found",
 ]);
+// 실행 파일의 첫 줄(#!)이다. scanImports는 이 줄이 있으면 오류를 내므로 읽기 전에 뺀다.
+const SHEBANG = /^\uFEFF?#!.*/;
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 
 const transpilers = new Map<Loader, Bun.Transpiler>();
@@ -122,7 +124,7 @@ function readImports(base: string, path: string): string[] {
   let source: string;
   try {
     if (statSync(file).size > MAX_SOURCE_BYTES) return [];
-    source = readFileSync(file, "utf8");
+    source = readFileSync(file, "utf8").replace(SHEBANG, "");
   } catch {
     return [];
   }
