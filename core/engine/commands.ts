@@ -45,7 +45,7 @@ import {
   describeMapChanges,
   listEntrances,
 } from "./features.ts";
-import { changesSince, headCommit, workChanges } from "./git.ts";
+import { changesSince, headCommit, workBase, workChanges } from "./git.ts";
 import { CANCEL_REQUEST, takeGrant } from "./local.ts";
 import { progressOf, statusText } from "./progress.ts";
 import {
@@ -297,18 +297,26 @@ function describeCompletion(root: string, state: WorkState) {
       .map(({ id, text }) => ({ id, text })),
     design: describeDesignResult(state),
     ...changes,
-    ...describeMapChanges(root, state.base, changes.changedFiles),
+    ...describeMapChanges(
+      root,
+      workBase(root, state).point,
+      changes.changedFiles,
+    ),
   };
 }
 
 // 이 작업의 요구사항 문서와 스토리 문서는 documents에 따로 나온다. 바뀐 파일의 목록에서 뺀다.
 function changedFilesOf(root: string, state: WorkState) {
-  return workChanges(
-    root,
-    state.base,
-    state.dirty ?? [],
-    Object.values(documentPaths(state.id)),
-  );
+  const { point, merged } = workBase(root, state);
+  return {
+    ...workChanges(
+      root,
+      point,
+      state.dirty ?? [],
+      Object.values(documentPaths(state.id)),
+    ),
+    mergedSinceStart: merged,
+  };
 }
 
 // 사용자가 승인한 문서가 있으면 그 문서와 비교한다. 없으면 지금 문서와 내용이 다른 승인 요청 가운데 가장 최근 것과 비교한다.
@@ -582,7 +590,8 @@ export function start(
 // 이 작업에서 바뀐 파일이다. 시작 전부터 바뀌어 있던 파일도 이 작업이 더 바꿨는지 알 수 없으므로 넣는다.
 // git이 없거나 이전 기록이라 시작 커밋을 모르면 null이다.
 function workFiles(root: string, state: WorkState): string[] | null {
-  return state.base === null ? null : changesSince(root, state.base);
+  const { point } = workBase(root, state);
+  return point === null ? null : changesSince(root, point);
 }
 
 // 승인을 받기 전에도 실행하는 문서 검사다.
@@ -655,7 +664,7 @@ function runChecks(
           check.id,
           facts.criteria,
           workFiles(root, state),
-          state.base,
+          workBase(root, state).point,
         ),
       );
     } else if (check.builtin === "feature-map") {
@@ -800,7 +809,7 @@ export function cancel(
       reason: reason.trim(),
       documents: hashDocuments(root, state.id).map((document) => document.path),
       ...changedFilesOf(root, fresh),
-      next: "엔진은 파일을 되돌리지 않았다. 남은 변경을 사용자에게 알린다. changedFiles와 documents는 이 작업에서 바뀐 채로 남은 파일이다. changedBeforeStart는 시작 전부터 바뀌어 있던 파일이다. changedFiles가 null이면 엔진이 바뀐 파일을 알 수 없다고 알린다.",
+      next: "엔진은 파일을 되돌리지 않았다. 남은 변경을 사용자에게 알린다. changedFiles와 documents는 이 작업에서 바뀐 채로 남은 파일이다. changedBeforeStart는 시작 전부터 바뀌어 있던 파일이다. mergedSinceStart는 작업 중에 main에서 받아 와서 이 작업의 변경에서 뺀 커밋이다. changedFiles가 null이면 엔진이 바뀐 파일을 알 수 없다고 알린다.",
     };
   });
 }

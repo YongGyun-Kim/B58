@@ -568,7 +568,7 @@ function objectParticle(id: string): string {
   return /[2459]$/.test(id) ? "를" : "을";
 }
 
-// changed는 이 작업에서 바뀐 파일이고 start는 작업을 시작한 커밋이다. ID는 문서 안에서만 고유해서 다른 작업의 테스트 이름과 겹친다.
+// changed는 이 작업에서 바뀐 파일이고 start는 이 작업의 변경을 계산하는 비교 기준이다. ID는 문서 안에서만 고유해서 다른 작업의 테스트 이름과 겹친다.
 // 그래서 바뀐 파일에서, start를 알면 그 뒤에 더하거나 고친 줄에서만 찾는다. 앞 작업의 테스트가 같은 파일에 있는 일이 흔하기 때문이다.
 // changed가 null이면 알 수 없으므로 모든 테스트 파일에서 찾는다.
 export function checkCriteriaTests(

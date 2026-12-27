@@ -107,6 +107,7 @@ test("요구사항 단계에서 사용자가 작업을 시작한 뒤에 입력�
     documents: [],
     changedFiles: null,
     changedBeforeStart: null,
+    mergedSinceStart: null,
     next: expect.stringContaining("남은 변경을 사용자에게 알린다"),
   });
   expect(json.next).toContain("되돌리지 않았다");

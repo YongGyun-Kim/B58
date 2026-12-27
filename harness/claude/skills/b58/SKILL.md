@@ -25,7 +25,7 @@ B58 엔진이 정한 순서로 작업을 한다. 단계가 끝났는지는 엔�
    - (다) 확인하지 못한 기준과 이유(`unverified`), 건너뛴 검사와 이유(`skippedChecks`)
    - (라) 사용자가 확인할 것(`userChecks`). 기준마다 무엇을 하면 무엇이 보여야 하는지 쓴다
    - (마) 근거가 약한 값(`weakDecisions`)
-   - (바) 범위 밖 변경(`outOfScope`)
+   - (바) 범위 밖 변경(`outOfScope`). 작업 중에 `main`에서 받아 와서 이 작업의 변경에서 뺀 커밋이 있으면(`mergedSinceStart.commits`) 그 제목도 쓴다. 이 작업의 변경을 담은 커밋이 섞여 있으면 검사가 그 변경을 보지 않았다고 알린다
    - (사) 만들거나 고친 기능 지도(`featureMaps`)와 `docs/features/_outside.md`에 새로 적은 파일(`outsideAdded`)
    - (아) 설계 단계(`design`): 거쳤는지 건너뛰었는지와 이유. 엔진이 다시 연 적이 있으면(`design.reopened`) 그 이유도 쓴다. `design`이 `null`이면 쓰지 않는다
 

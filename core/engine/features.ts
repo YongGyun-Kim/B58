@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, posix } from "node:path";
 import { isTestFile } from "./checks.ts";
-import { fileAt } from "./git.ts";
+import { fileAt, workBase } from "./git.ts";
 import { importGraph } from "./imports.ts";
 import { readWork, WORK_ID, type WorkState } from "./record.ts";
 import { readCriteria, type Criterion } from "./spec.ts";
@@ -397,7 +397,7 @@ export function describeEarlierMaps(
   state: WorkState,
   changed: string[] | null,
 ) {
-  const base = state.base;
+  const base = workBase(root, state).point;
   if (changed === null || base === null) return null;
   const dirty = new Set(state.dirty ?? []);
   const maps = readMaps(
