@@ -17,6 +17,7 @@ maxTurns: 20
 - `purpose`, `criteria`, `tests`: 이 작업의 목적과 기준. `purpose`가 `null`이면 요구사항 문서의 형식이 깨진 것이다. `documents`의 파일을 직접 읽는다.
 - `outOfScope`, `assumptions`: 사용자가 만들지 않기로 한 것과 가정이다.
 - `changedFiles`: 이 작업에서 바뀐 파일이다.
+- `mergedSinceStart`: 작업 중에 `main`에서 받아 온 커밋이다. 이 커밋 뒤에 검사가 실패하기 시작했으면 원인일 수 있다.
 - `stuck.checks`: 막힌 검사의 ID, 실패 수(`count`), 실패한 보고마다의 증거 파일(`reports`의 `evidence`)이다.
 - `stuck.design`: 설계 문서가 있는지(`exists`)와 경로(`path`)다.
 - `documents`: 이 작업의 문서다.

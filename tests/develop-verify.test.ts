@@ -288,6 +288,7 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
     },
     changedFiles: null,
     changedBeforeStart: null,
+    mergedSinceStart: null,
     featureMaps: null,
     outsideAdded: null,
   });
@@ -1164,6 +1165,7 @@ test("brief는 검증 에이전트가 읽을 목적, 기준, 바뀐 파일을 �
     earlierProblems: [],
     changedFiles: ["added.ts", "app.txt", "커밋한 파일.txt"],
     changedBeforeStart: [],
+    mergedSinceStart: { commits: [], omitted: 0 },
     features: { maps: [], omitted: 0 },
     documents: ["docs/work/add-timer/requirements.md"],
   });

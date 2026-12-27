@@ -8,13 +8,14 @@ import {
 } from "./conventions.ts";
 import { isRecord } from "./errors.ts";
 import { FEATURES_DIR, listEntrances, mapsReaching } from "./features.ts";
-import { fileAt } from "./git.ts";
+import { fileAt, workBase } from "./git.ts";
 import type { DocumentRef, ProjectSnapshot, WorkState } from "./record.ts";
 import {
   documentPaths,
   fieldText,
   hashDocuments,
   hashFile,
+  hashText,
   headingOf,
   isBlank,
   isFilled,
@@ -35,6 +36,7 @@ import {
 } from "./spec.ts";
 
 export const DESIGN_STAGE = "08-design";
+const PACKAGE_FILE = "package.json";
 
 export type ConditionId = 1 | 2 | 3 | 4;
 export type Condition = { id: ConditionId; reason: string };
@@ -235,14 +237,14 @@ export function mapNameOf(name: string): string {
 }
 
 // 이 작업이 만든 기능 지도의 이름이다. 지도의 "바꾼 작업"에 이 작업 ID가 있고, 작업을 시작할 때 없던 지도다.
-// 시작할 때 있었는지는 시작 커밋에 그 파일이 있는지로 정한다. 시작할 때 커밋하지 않은 채 있던 파일은 있던 것으로 친다.
+// 시작할 때 있었는지는 비교 기준(workBase)에 그 파일이 있는지로 정한다. 작업 중에 받아 온 지도도 있던 것이 된다. 시작할 때 커밋하지 않은 채 있던 파일은 있던 것으로 친다.
 // 시작 커밋을 모르면 "바꾼 작업"에 이 작업 ID만 있는 지도를 이 작업이 만든 것으로 본다.
 export function mapsCreatedBy(
   maps: { name: string; path: string; works: string[] }[],
   root: string,
   state: WorkState,
 ): Set<string> {
-  const base = state.base;
+  const base = workBase(root, state).point;
   const dirty = new Set(state.dirty ?? []);
   return new Set(
     maps
@@ -319,9 +321,9 @@ export function checkDeclaredEntrances(
   return problems;
 }
 
-function readJson(file: string): unknown {
+function parseJson(text: string): unknown {
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(text);
   } catch {
     return undefined;
   }
@@ -351,17 +353,23 @@ function publicNames(data: Record<string, unknown>): {
   return { bin: bin.sort(), exports: exports.sort() };
 }
 
-function readPackage(root: string): {
-  dependencies: string[] | null;
-  bin: string[];
-  exports: string[];
-} {
-  const data = readJson(join(root, "package.json"));
+type PackageNames = Pick<ProjectSnapshot, "dependencies" | "bin" | "exports">;
+
+function packageNames(text: string): PackageNames {
+  const data = parseJson(text);
   if (!isRecord(data)) return { dependencies: null, bin: [], exports: [] };
   const dependencies = isRecord(data.dependencies)
     ? Object.keys(data.dependencies).sort()
     : [];
   return { dependencies, ...publicNames(data) };
+}
+
+function readPackage(root: string): PackageNames {
+  try {
+    return packageNames(readFileSync(join(root, PACKAGE_FILE), "utf8"));
+  } catch {
+    return packageNames("");
+  }
 }
 
 // 작업을 시작할 때의 프로젝트 상태다. 개발 뒤에 지금 상태와 비교한다.
@@ -370,6 +378,32 @@ export function projectSnapshot(root: string): ProjectSnapshot {
     ...readPackage(root),
     productCode: hasProductCode(root),
     conventions: hashFile(root, CONVENTIONS_FILE),
+  };
+}
+
+// 지금 상태와 비교할 프로젝트 상태다. 작업을 시작할 때의 상태에, 그 뒤 기본 브랜치에서 받아 온 변경을 더한다.
+function projectBefore(root: string, state: WorkState): ProjectSnapshot | null {
+  const { project, base } = state;
+  const { point } = workBase(root, state);
+  if (project === null || base === null || point === null || point === base) {
+    return project;
+  }
+  const merged = packageNames(fileAt(root, point, PACKAGE_FILE) ?? "");
+  const conventions = fileAt(root, point, CONVENTIONS_FILE);
+  return {
+    ...project,
+    dependencies: [
+      ...(project.dependencies ?? []),
+      ...(merged.dependencies ?? []),
+    ],
+    bin: [...project.bin, ...merged.bin],
+    exports: [...project.exports, ...merged.exports],
+    conventions:
+      conventions === fileAt(root, base, CONVENTIONS_FILE)
+        ? project.conventions
+        : conventions === null
+          ? null
+          : hashText(conventions),
   };
 }
 
@@ -916,7 +950,7 @@ function legacyRun<T extends { id: string }>(
 }
 
 function conventionsChangedSince(root: string, state: WorkState): boolean {
-  const before = state.project?.conventions ?? null;
+  const before = projectBefore(root, state)?.conventions ?? null;
   return before !== null && hashFile(root, CONVENTIONS_FILE) !== before;
 }
 
@@ -1083,7 +1117,7 @@ export function checkDeclaredChanges(
     timedOut: false as const,
     error: null,
   };
-  const project = state.project;
+  const project = projectBefore(root, state);
   if (!isDesignWork(state) || project === null) {
     return legacyRun({ ...base, problems: [], notChecked: [] });
   }
@@ -1100,6 +1134,7 @@ export function checkDeclaredChanges(
   }
   const problems: string[] = [];
   const notChecked: string[] = [];
+  const point = workBase(root, state).point;
   const fix = "다시 승인받는다";
   const existing = new Set(declaredExisting(declared));
   const created = declaredNew(declared);
@@ -1142,9 +1177,7 @@ export function checkDeclaredChanges(
     for (const path of current) {
       const entrance = nextEntrance(path);
       if (entrance === null) continue;
-      if (state.base !== null && fileAt(root, state.base, path) !== null) {
-        continue;
-      }
+      if (point !== null && fileAt(root, point, path) !== null) continue;
       const name = mapNameOf(entrance.route);
       const matched = created.some(
         (item) => item.type === entrance.type && mapNameOf(item.name) === name,
@@ -1292,7 +1325,7 @@ export function conventionsStatus(
   state: WorkState,
 ): "none" | "new" | "changed" | "same" {
   const now = hashFile(root, CONVENTIONS_FILE);
-  const before = state.project?.conventions ?? null;
+  const before = projectBefore(root, state)?.conventions ?? null;
   if (now === null) return "none";
   if (before === null) return "new";
   return now === before ? "same" : "changed";

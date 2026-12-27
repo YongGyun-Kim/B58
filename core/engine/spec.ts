@@ -288,11 +288,13 @@ export function documentPaths(work: string): {
   };
 }
 
+export function hashText(content: string | Buffer): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
 export function hashFile(root: string, path: string): string | null {
   try {
-    return createHash("sha256")
-      .update(readFileSync(join(root, path)))
-      .digest("hex");
+    return hashText(readFileSync(join(root, path)));
   } catch {
     return null;
   }
