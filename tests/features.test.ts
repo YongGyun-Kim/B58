@@ -260,6 +260,21 @@ test("import 그래프는 형만 가져오는 import도 따라간다", () => {
   expect(reach("src/app/page.tsx")).toContain("src/lib/types.ts");
 });
 
+test("import 그래프는 첫 줄이 #!인 실행 파일의 import도 따라간다", () => {
+  write("src/lf.ts", '#!/usr/bin/env node\nimport { a } from "./a";\na();\n');
+  write("src/crlf.ts", '#!/usr/bin/env node\r\nimport "./b";\r\n');
+  write("src/bom.js", '\uFEFF#!/usr/bin/env node\nrequire("./c");\n');
+  write("src/only.ts", "#!/usr/bin/env node");
+  for (const name of ["a", "b", "c"]) {
+    write(`src/${name}.ts`, `export const ${name} = () => 1;\n`);
+  }
+
+  expect(reach("src/lf.ts")).toEqual(["src/a.ts", "src/lf.ts"]);
+  expect(reach("src/crlf.ts")).toEqual(["src/b.ts", "src/crlf.ts"]);
+  expect(reach("src/bom.js")).toEqual(["src/bom.js", "src/c.ts"]);
+  expect(reach("src/only.ts")).toEqual(["src/only.ts"]);
+});
+
 test("Next.js 화면은 같은 폴더부터 app 폴더까지의 layout, template, loading, error, not-found도 입구로 친다", () => {
   writeProduct();
 
