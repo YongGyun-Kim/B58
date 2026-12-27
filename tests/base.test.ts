@@ -208,6 +208,18 @@ test("이 작업의 문서를 바꾼 PR부터는 이 작업의 변경으로 센�
   });
 });
 
+test("작업 문서 없이 병합한 PR은 이 작업의 것이어도 빠지고 mergedSinceStart에 보인다", () => {
+  connect(project);
+  start();
+  land({ "mine.txt": "내 것\n" }, "feat: 로그인 일부 (#1)");
+  pull("merge", "-q", "--ff-only");
+
+  expect(brief()).toEqual({
+    changed: [],
+    merged: ["feat: 로그인 일부 (#1)"],
+  });
+});
+
 test("병합하지 않은 커밋에서 시작한 작업은 그 커밋이 스쿼시로 병합된 main으로 옮겨도 자기 변경만 센다", () => {
   connect(project);
   git(project, "switch", "-q", "-c", "earlier");
