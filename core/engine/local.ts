@@ -24,13 +24,13 @@ export type Session = {
 };
 
 // 그만두기(b58 cancel)의 확인 기록은 작업 시작 사건의 순번에 묶는다.
-// 승인 요청의 순번은 1이 될 수 없으므로 승인의 확인 기록과 섞이지 않는다.
+// 승인 요청의 순번과 판단 대기나 멈춤을 시작한 사건의 순번은 1이 될 수 없으므로 다른 확인 기록과 섞이지 않는다.
 export const CANCEL_REQUEST = 1;
 
-// 훅이 이 턴을 사용자가 직접 입력한 턴으로 확인했다는 기록이다. b58 approve와 b58 cancel이 한 번 쓰고 지운다.
+// 훅이 이 턴을 사용자가 직접 입력한 턴으로 확인했다는 기록이다. b58 approve, b58 cancel, 판단 대기나 멈춤에서 실행한 b58 report가 한 번 쓰고 지운다.
 export type Grant = {
   work: string;
-  // 사용자의 입력이 이 순번의 사건보다 뒤에 들어왔다. 승인은 승인 요청의 순번이고, 그만두기는 CANCEL_REQUEST다.
+  // 사용자의 입력이 이 순번의 사건보다 뒤에 들어왔다. 승인은 승인 요청의 순번이고, 그만두기는 CANCEL_REQUEST이고, 이어서 하기는 판단 대기나 멈춤을 시작한 사건의 순번이다.
   request: number;
   session: string;
   prompt: string;

@@ -314,6 +314,21 @@ export function callsCancel(
   });
 }
 
+export function callsReport(
+  project: string,
+  promptId: string | undefined,
+  work: string,
+  extra: object = {},
+) {
+  return hook(project, "pre-tool-use", {
+    session_id: SPEC_SESSION,
+    prompt_id: promptId,
+    tool_name: "Bash",
+    tool_input: { command: `b58 report --work ${work}` },
+    ...extra,
+  });
+}
+
 export function requestApproval(
   project: string,
   work: string,
@@ -346,6 +361,20 @@ export function verifierStops(project: string, message: string) {
     agent_id: "agent-verifier",
     agent_type: "b58-verifier",
     last_assistant_message: message,
+  });
+}
+
+export function advisorStops(
+  project: string,
+  message: string,
+  extra: object = {},
+) {
+  return hook(project, "subagent-stop", {
+    session_id: SPEC_SESSION,
+    agent_id: "agent-advisor",
+    agent_type: "b58-advisor",
+    last_assistant_message: message,
+    ...extra,
   });
 }
 

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_SCRIPT } from "../core/engine/app-cli.ts";
 import { VERIFIER_AGENT } from "../core/engine/checks.ts";
+import { ADVISOR_AGENT } from "../core/engine/retry.ts";
 import { HOOK_NAMES } from "../core/engine/hooks.ts";
 import { b58 } from "./helpers.ts";
 
@@ -26,6 +27,7 @@ const APP_SOURCE = join(
 );
 const APP_FILES = ["cli.mjs", "command-list.mjs"];
 const SKILL = join("skills", "b58", "SKILL.md");
+const ADVISOR = join("agents", `${ADVISOR_AGENT}.md`);
 const AGENT = join("agents", `${VERIFIER_AGENT}.md`);
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
 const START = "새 Claude Code 세션에서 /b58 <할 일>을 입력한다.";
@@ -78,12 +80,15 @@ function appFilePaths(): string[] {
   return APP_FILES.map((name) => join("tools", "agent-app", name));
 }
 
-function agentDefinition(): { meta: Record<string, unknown>; body: string } {
-  const match = FRONTMATTER.exec(readFileSync(join(SOURCE, AGENT), "utf8"));
-  if (match === null) throw new Error("검증 에이전트 정의에 머리말이 없다.");
+function agentDefinition(path = AGENT): {
+  meta: Record<string, unknown>;
+  body: string;
+} {
+  const match = FRONTMATTER.exec(readFileSync(join(SOURCE, path), "utf8"));
+  if (match === null) throw new Error(`${path}에 머리말이 없다.`);
   const meta: unknown = Bun.YAML.parse(match[1] ?? "");
   if (typeof meta !== "object" || meta === null) {
-    throw new Error("검증 에이전트 정의의 머리말이 객체가 아니다.");
+    throw new Error(`${path}의 머리말이 객체가 아니다.`);
   }
   return { meta: { ...meta }, body: match[2] ?? "" };
 }
@@ -96,16 +101,17 @@ afterEach(() => {
   rmSync(project, { recursive: true, force: true });
 });
 
-test("init은 스킬, 검증 에이전트, 훅 등록을 프로젝트에 쓴다", () => {
+test("init은 스킬, 검증 에이전트, 판단 에이전트, 훅 등록을 프로젝트에 쓴다", () => {
   const { code, json } = b58(project, "init");
 
   expect(code).toBe(0);
   expect(json.files).toEqual([
     { path: join(".claude", SKILL), status: "created" },
+    { path: join(".claude", ADVISOR), status: "created" },
     { path: join(".claude", AGENT), status: "created" },
     { path: join(".claude", "settings.json"), status: "created" },
   ]);
-  for (const path of [SKILL, AGENT]) {
+  for (const path of [SKILL, ADVISOR, AGENT]) {
     expect(readFileSync(join(project, ".claude", path), "utf8")).toBe(
       readFileSync(join(SOURCE, path), "utf8"),
     );
@@ -123,7 +129,12 @@ test("init을 다시 실행해도 결과가 같다", () => {
   const { json } = b58(project, "init");
 
   const statuses = json.files.map((file: { status: string }) => file.status);
-  expect(statuses).toEqual(["unchanged", "unchanged", "unchanged"]);
+  expect(statuses).toEqual([
+    "unchanged",
+    "unchanged",
+    "unchanged",
+    "unchanged",
+  ]);
   expect(readFileSync(settingsFile(), "utf8")).toBe(before);
 });
 
@@ -230,7 +241,7 @@ test("웹 프로젝트면 init은 검증 CLI를 쓰고 scripts.app과 .gitignore
   const { code, json } = b58(project, "init");
 
   expect(code).toBe(0);
-  expect(json.files.slice(3)).toEqual([
+  expect(json.files.slice(4)).toEqual([
     ...appFilePaths().map((path) => ({ path, status: "created" })),
     { path: "package.json", status: "updated" },
     { path: ".gitignore", status: "created" },
@@ -328,6 +339,7 @@ test("웹 프로젝트가 아니거나 package.json을 읽을 수 없으면 검�
     expect(code).toBe(0);
     expect(json.files.map((file: { path: string }) => file.path)).toEqual([
       join(".claude", SKILL),
+      join(".claude", ADVISOR),
       join(".claude", AGENT),
       join(".claude", "settings.json"),
     ]);
@@ -410,10 +422,13 @@ test("playwright 설치 명령은 잠금 파일에 맞는 패키지 관리자로
   );
 });
 
-test("검증 에이전트 정의의 이름과 턴 상한은 엔진과 본문에 적힌 값과 같다", () => {
-  const { meta, body } = agentDefinition();
+test.each([
+  { name: VERIFIER_AGENT, path: AGENT },
+  { name: ADVISOR_AGENT, path: ADVISOR },
+])("$name 정의의 이름과 턴 상한은 엔진과 본문에 적힌 값과 같다", (agent) => {
+  const { meta, body } = agentDefinition(agent.path);
 
-  expect(meta.name).toBe(VERIFIER_AGENT);
+  expect(meta.name).toBe(agent.name);
   expect(typeof meta.maxTurns).toBe("number");
   expect(body).toContain(`상한은 ${meta.maxTurns}턴이다`);
   expect(body).toContain(`\`maxTurns: ${meta.maxTurns}\``);

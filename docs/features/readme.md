@@ -13,7 +13,7 @@
 
 ## 알려진 함정
 
-- `docs/decisions.md`가 README의 절을 이름으로 가리킨다. 진행 상황 보기, 대시보드, 진행 상황 보기의 한계, 설계 단계, 컨벤션 문서, 프로젝트의 검사 명령 확인이다. 이 절의 이름을 바꾸면 `docs/decisions.md`의 줄도 고친다.
+- `docs/decisions.md`가 README의 절을 이름으로 가리킨다. 진행 상황 보기, 대시보드, 진행 상황 보기의 한계, Claude Code 연결부, 설계 단계, 컨벤션 문서, 프로젝트의 검사 명령 확인이다. 이 절의 이름을 바꾸면 `docs/decisions.md`의 줄도 고친다.
 - 한국어 README의 "왜 B58인가", "동작 방식", "빠른 시작", "명령", "라이선스"를 고치면 영문 요약도 고치고 맨 위의 날짜를 바꾼다. 나머지 절은 영문 요약에 없다.
 - 영문 요약은 한국어 README의 절로 `README.md#<한국어 앵커>` 링크를 건다. 한국어 README의 절 이름을 바꾸면 이 링크가 깨진다.
 - README는 제품 코드 파일이 아니다. README만 바꾼 작업에서는 엔진이 이 지도를 바뀐 파일에 닿는 지도로 계산하지 않으므로, 이 지도의 기준이 다음 작업의 검증 에이전트에게 넘어가지 않는다.
@@ -32,7 +32,6 @@
 - readme-improve AC1.2.1: 두 번째 `##` 절이 "동작 방식"이고 단계 5행의 표가 있다
 - readme-improve AC1.2.2: 세 번째 `##` 절이 "빠른 시작"이고 설치 명령, `b58 init`, `/b58` 입력이 이 순서로 있다
 - readme-improve AC1.2.3: "빠른 시작"에 `json` 코드 블록과 "필드" 표가 없다
-- readme-improve AC1.3.1: 시작 커밋의 README에 있던 문장이 "왜 B58인가"와 연결 문장을 빼고 모두 남아 있다
 - readme-improve AC1.3.2: 두 README의 상대 경로 링크와 `#` 링크가 모두 이어진다
 - readme-improve AC1.3.3: 영문 요약의 `README.md#` 링크의 앵커가 한국어 README의 제목과 맞는다
 - readme-improve AC1.3.4: 두 README와 작업 문서가 Prettier 검사를 통과한다
@@ -43,7 +42,9 @@
 - readme-improve AC1.4.5: 두 README의 설치 명령이 같고 명령 표에 같은 명령 11개가 같은 순서로 있다
 - readme-improve AC1.5.1: 한국어 README의 마지막 `##` 절이 "라이선스"이고 MIT와 `LICENSE` 링크가 있다
 - readme-improve AC1.5.2: 두 README, `LICENSE`, `package.json`의 라이선스가 모두 MIT다
+- retry-limit AC1.6.4: "Claude Code 연결부" 절에 판단을 받는 조건, 멈추는 조건, 이어서 하는 방법이 있고 "대시보드" 절에 "답 대기"가 나타나고 사라지는 조건이 있다
 
 ## 바꾼 작업
 
 - readme-improve
+- retry-limit

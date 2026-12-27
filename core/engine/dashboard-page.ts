@@ -144,6 +144,7 @@ td.time { white-space: nowrap; }
 .s-pending { background: #ffffff; color: #5b6470; border-style: dashed; border-color: #b8bec7; }
 .s-cancelled { background: #fde8e8; color: #a12222; }
 .s-waiting { background: var(--text); color: #ffffff; }
+.entry-text { white-space: pre-wrap; }
 .problems summary { cursor: pointer; color: var(--link); }
 .problems ol { margin: 6px 0 0; padding-left: 20px; }
 .problems li { white-space: pre-wrap; margin-bottom: 6px; }
@@ -372,7 +373,7 @@ ${FILTER_SCRIPT}
 
   // 카드는 자세한 내용으로 가는 링크다. 끌어서 옮기지 못하게 draggable을 끈다.
   function card(work) {
-    var node = el("a", work.awaitingApproval ? "card waiting" : "card");
+    var node = el("a", work.awaitingApproval || work.awaitingAnswer ? "card waiting" : "card");
     node.setAttribute("href", hashOf(work.id) || "#");
     node.setAttribute("draggable", "false");
     node.addEventListener("click", function (event) {
@@ -385,6 +386,7 @@ ${FILTER_SCRIPT}
     var stage = stageOf(work);
     var head = append(el("div", "card-head"), [el("span", "card-id", work.id)]);
     if (work.awaitingApproval) head.appendChild(badge("waiting", "승인 대기"));
+    if (work.awaitingAnswer) head.appendChild(badge("waiting", "답 대기"));
     if (stage && stage.status === "reopened") head.appendChild(badge("reopened", stage.label));
     var facts = el("div", "facts");
     if (work.phase === "open") {
@@ -573,7 +575,7 @@ ${FILTER_SCRIPT}
 
   function detail(entry) {
     var box = el("div");
-    if (entry.text) box.appendChild(el("div", null, entry.text));
+    if (entry.text) box.appendChild(el("div", "entry-text", entry.text));
     if (entry.problems.length > 0) {
       var list = el("ol");
       entry.problems.forEach(function (problem) {
@@ -589,7 +591,7 @@ ${FILTER_SCRIPT}
     var section = append(el("section"), [el("h3", null, "기록")]);
     var total = work.entries.length;
     if (total === 0) {
-      section.appendChild(el("p", "empty", "승인, 건너뜀, 다시 열림, 검증 판정, 그만둠 기록이 없어요."));
+      section.appendChild(el("p", "empty", "승인, 건너뜀, 다시 열림, 검증 판정, 판단, 그만둠 기록이 없어요."));
       return section;
     }
     var headers = ["시각", "단계", "일", "내용"];
@@ -664,6 +666,7 @@ ${FILTER_SCRIPT}
     id.id = "sheet-id";
     var head = append(el("div", "sheet-head"), [id, badge(work.phase, work.phaseLabel)]);
     if (work.awaitingApproval) head.appendChild(badge("waiting", "승인 대기"));
+    if (work.awaitingAnswer) head.appendChild(badge("waiting", "답 대기"));
     head.appendChild(closeButton);
     sheetBar = append(el("div", "sheet-bar"), [head]);
     var title = el("p", "work-title", work.title);
