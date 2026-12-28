@@ -60,6 +60,19 @@ export function changesSince(root: string, commit: string): string[] | null {
     .sort();
 }
 
+// git이 추적하는 파일과 추적하지 않는 새 파일이다. 무시하는 파일은 뺀다. 경로는 root에서 본 상대 경로다.
+export function listFiles(root: string): string[] | null {
+  const listed = git(root, [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+    "--",
+  ]);
+  return listed === null ? null : [...new Set(items(listed))].sort();
+}
+
 // commit 이후에 path에 더하거나 고친 줄이다. 커밋하지 않은 변경도 넣는다.
 // git이 추적하지 않는 새 파일이거나 git을 실행할 수 없으면 null이다. 부르는 쪽이 파일 전체를 읽는다.
 export function addedLines(

@@ -2,6 +2,16 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describeAppCli } from "./app-cli.ts";
 import {
+  askCommentRule,
+  checkComments,
+  commentInstruction,
+  needsCommentRule,
+  readCommentRule,
+  REQUIREMENTS_STAGE,
+  summarizeComments,
+  type CommentQuestion,
+} from "./comments.ts";
+import {
   approvalStatus,
   checkApproval,
   checkCriteriaTests,
@@ -107,6 +117,7 @@ type Review = Omit<
   changesReason: string | null;
   design: ReturnType<typeof describeReviewDesign>;
   conventions: { path: string; status: string } | null;
+  comments: CommentQuestion | null;
 };
 
 type SpecFacts = {
@@ -296,6 +307,11 @@ function describeCompletion(root: string, state: WorkState) {
       .filter((decision) => decision.basis === WEAK_BASIS)
       .map(({ id, text }) => ({ id, text })),
     design: describeDesignResult(state),
+    comments: summarizeComments(
+      root,
+      changes.changedFiles,
+      workBase(root, state).point,
+    ),
     ...changes,
     ...describeMapChanges(
       root,
@@ -430,6 +446,8 @@ function describeReview(root: string, state: WorkState): Review | null {
           status: conventionsStatus(root, state),
         }
       : null,
+    comments:
+      state.current === REQUIREMENTS_STAGE ? askCommentRule(root, state) : null,
   };
 }
 
@@ -458,6 +476,25 @@ function hasDesign(root: string, state: WorkState): boolean {
 
 function retryOf(root: string, state: WorkState): RetryOutput | null {
   return describeRetry(state.id, state.retry, hasDesign(root, state));
+}
+
+// 주석 규칙은 요구사항 단계에서 묻고, 주석을 검사하는 단계에서 지시한다. 다른 단계에는 넣지 않는다.
+function describeComments(
+  root: string,
+  state: WorkState,
+  checks: CheckDefinition[],
+) {
+  const asking = state.current === REQUIREMENTS_STAGE;
+  const checking = uses(checks, "comments");
+  if (!asking && !checking) return {};
+  const choice = readCommentRule(root);
+  return {
+    comments: {
+      choice,
+      question: asking ? askCommentRule(root, state) : null,
+      rule: checking ? commentInstruction(choice) : null,
+    },
+  };
 }
 
 export function next(root: string, work: string | undefined) {
@@ -514,6 +551,7 @@ export function next(root: string, work: string | undefined) {
     ...(uses(checks, "conventions") && isDesignWork(state)
       ? { conventions: describeConventions(root, state, true) }
       : {}),
+    ...describeComments(root, state, checks),
     ...(uses(checks, "approval")
       ? { approval: describeApproval(state, written) }
       : {}),
@@ -656,6 +694,16 @@ function runChecks(
           changedFilesOf(root, state).changedFiles,
         ),
       );
+    } else if (check.builtin === "comments") {
+      others.set(
+        check.id,
+        checkComments(
+          root,
+          check.id,
+          changedFilesOf(root, state).changedFiles,
+          workBase(root, state).point,
+        ),
+      );
     } else if (check.builtin === "criteria-tests") {
       others.set(
         check.id,
@@ -737,6 +785,14 @@ export function approve(root: string, work: string | undefined) {
         "documents-changed",
         "승인을 요청한 뒤에 문서가 바뀌었다.",
         "b58 report를 다시 실행한다. 바뀐 문서를 사용자에게 보여 주고 다시 승인을 요청한 뒤 멈춘다.",
+      );
+    }
+    // 지시문으로만 묻게 하면 에이전트가 빠뜨려도 알 수 없다. 고르지 않은 채로는 요구사항을 승인하지 않는다.
+    if (stage.id === REQUIREMENTS_STAGE && needsCommentRule(root, fresh)) {
+      throw new EngineError(
+        "comments-not-chosen",
+        "이 프로젝트의 주석 규칙을 아직 고르지 않아서 승인을 기록하지 않았다.",
+        "사용자가 고른 값으로 b58 comments <off, new, all 중 하나>를 먼저 실행하고 b58 approve를 다시 실행한다. 주석 규칙을 묻지 않았으면 지금 묻고 멈춘다. 물었는데 사용자가 고르지 않고 승인만 했으면 off로 저장하고 사용자에게 알린다.",
       );
     }
     // 다시 승인을 요청할 때 바뀐 것을 계산하려고 승인한 문서의 요약을 함께 쓴다.

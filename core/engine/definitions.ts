@@ -11,6 +11,7 @@ export const BUILTIN_CHECKS = [
   "conventions",
   "design-format",
   "declared-changes",
+  "comments",
 ] as const;
 
 export type BuiltinCheck = (typeof BUILTIN_CHECKS)[number];

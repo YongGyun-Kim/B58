@@ -12,6 +12,7 @@ import {
   status,
   statusTable,
 } from "./commands.ts";
+import { setCommentRule } from "./comments.ts";
 import { dashboard } from "./dashboard.ts";
 import { EngineError, isRecord } from "./errors.ts";
 import { HOOK_NAMES, isHookName, runHook } from "./hooks.ts";
@@ -30,6 +31,8 @@ const USAGE = `b58 <명령> [옵션]
   approve                          사용자가 승인한 것을 기록한다. 사용자가 승인 요청 뒤에 입력한 턴에서만 기록한다
   cancel --reason <이유>           열린 작업을 그만둔 것으로 기록하고 닫는다. 사용자가 작업을 시작한 뒤에
                                    입력한 턴에서만 기록한다. 바뀐 파일은 되돌리지 않고 출력에 알려 준다
+  comments <off, new, all 중 하나>  프로젝트의 주석 규칙을 저장한다. off는 검사하지 않고, new는 작업이 새로 쓴 주석을 막고,
+                                   all은 작업이 바꾼 파일에 이미 있는 주석도 막는다. 에이전트는 사용자가 답한 턴에서만 실행한다
   brief                            검증 에이전트와 판단 에이전트가 읽을 작업의 목적, 기준, 바뀐 파일, 바뀐 파일에 닿는 기능 지도,
                                    거듭 실패한 검사를 출력한다. 기록을 바꾸지 않는다
   status                           작업의 상태를 JSON으로 출력한다. --text를 주면 사람이 읽는 표를 출력한다
@@ -71,6 +74,7 @@ const OPTIONS_BY_COMMAND: Record<string, string[]> = {
   report: ["work", "dir"],
   approve: ["work", "dir"],
   cancel: ["work", "reason", "dir"],
+  comments: ["dir"],
   brief: ["work", "dir"],
   status: ["work", "text", "dir"],
   dashboard: ["no-open", "dir"],
@@ -79,7 +83,11 @@ const OPTIONS_BY_COMMAND: Record<string, string[]> = {
   update: ["check"],
 };
 
-const POSITIONALS_BY_COMMAND: Record<string, number> = { start: 1, hook: 1 };
+const POSITIONALS_BY_COMMAND: Record<string, number> = {
+  start: 1,
+  comments: 1,
+  hook: 1,
+};
 
 function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
@@ -176,6 +184,10 @@ async function main(args: string[]): Promise<number> {
   }
   if (command === "cancel") {
     print(cancel(root, values.work, values.reason));
+    return 0;
+  }
+  if (command === "comments") {
+    print(setCommentRule(root, rest[0]));
     return 0;
   }
   if (command === "brief") {

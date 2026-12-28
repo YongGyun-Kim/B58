@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { CommentsRun } from "./comments.ts";
 import type { ConventionsRun } from "./conventions.ts";
 import type { CheckDefinition, CommandCheck } from "./definitions.ts";
 import type { DeclaredChangesRun, DesignFormatRun } from "./design.ts";
@@ -35,7 +36,7 @@ const PROBLEM_SUMMARY_LIMIT = 20;
 const UNLISTED_GUIDE =
   "changes.unlisted가 true면 목록에 없는 변경이 있을 수 있다. 그대로라고 쓰지 않고 changes.documents의 문서를 읽어 바뀐 부분을 직접 찾아 보여 준다.";
 const ASK_FOR_DESIGN_APPROVAL = `출력의 review.design과 설계 문서를 설계 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes에 요구사항 문서에서 바뀐 것이 있으면 먼저 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
-const ASK_FOR_APPROVAL = `출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. ${UNLISTED_GUIDE} 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
+const ASK_FOR_APPROVAL = `출력의 review를 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. review.comments가 null이 아니면 review.comments.next대로 주석 규칙도 함께 묻는다. review.changes가 null이 아니면 앞에서 보여 준 문서에서 바뀐 것을 먼저 보여 준다. ${UNLISTED_GUIDE} 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
 const ASK_FOR_REAPPROVAL = `출력의 review.changes에 있는, 승인한 문서에서 바뀐 것을 사용자에게 보여 주고 승인을 요청한 뒤 멈춘다. ${UNLISTED_GUIDE} changes가 null이면 review의 문서 전체 요약을 요구사항 단계 지시문의 "승인을 요청하는 글" 순서로 보여 준다. 사용자가 승인하면 그 턴에서 b58 approve를 실행하고 이어서 b58 report를 실행한다. 사용자가 수정을 요청하면 문서를 고치고 b58 report를 다시 실행한다.`;
 const MISSING_TEST_COMMAND = `${AUTOMATED_TEST}로 확인하는 기준이 있는데 테스트 명령이 없다. package.json의 scripts.test를 만든다.`;
 const LOCK_FILES: { file: string; manager: string }[] = [
@@ -159,7 +160,8 @@ export type CheckRun =
   | FeatureMapRun
   | ConventionsRun
   | DesignFormatRun
-  | DeclaredChangesRun;
+  | DeclaredChangesRun
+  | CommentsRun;
 
 export type CommandPlan =
   | { id: string; title: string; command: string[] }
@@ -171,27 +173,38 @@ export type CommandPlan =
       reason: string;
     };
 
+export const CONFIG_FILE = `${RECORD_DIR}/config.json`;
+
+export function invalidConfig(root: string, problem: string): EngineError {
+  return new EngineError(
+    "config-invalid",
+    `${join(root, CONFIG_FILE)}: ${problem}`,
+    "설정 파일을 고친다.",
+  );
+}
+
+// 프로젝트의 설정 파일이다. 파일이 없으면 null이다.
+export function readConfig(root: string): Record<string, unknown> | null {
+  const file = join(root, CONFIG_FILE);
+  if (!existsSync(file)) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw invalidConfig(root, "JSON으로 읽을 수 없다.");
+  }
+  if (!isRecord(data)) throw invalidConfig(root, "객체가 아니다.");
+  return data;
+}
+
 export function readCommandOverrides(
   root: string,
   checks: Map<string, CheckDefinition>,
 ): Map<string, string[]> {
   const overrides = new Map<string, string[]>();
-  const file = join(root, RECORD_DIR, "config.json");
-  if (!existsSync(file)) return overrides;
-  const invalid = (problem: string) =>
-    new EngineError(
-      "config-invalid",
-      `${file}: ${problem}`,
-      "설정 파일을 고친다.",
-    );
-  let data: unknown;
-  try {
-    data = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    throw invalid("JSON으로 읽을 수 없다.");
-  }
-  if (!isRecord(data)) throw invalid("객체가 아니다.");
-  if (data.checks === undefined) return overrides;
+  const invalid = (problem: string) => invalidConfig(root, problem);
+  const data = readConfig(root);
+  if (data === null || data.checks === undefined) return overrides;
   if (!isRecord(data.checks)) throw invalid("checks가 객체가 아니다.");
   for (const [id, value] of Object.entries(data.checks)) {
     const definition = checks.get(id);
@@ -719,6 +732,17 @@ export function summarizeOutput(run: CheckRun): unknown {
       next,
       problems: problems.slice(0, PROBLEM_SUMMARY_LIMIT),
       notChecked,
+    };
+  }
+  if ("builtin" in run && run.builtin === "comments") {
+    const { choice, reason, next, found, unread } = run;
+    return {
+      choice,
+      reason,
+      next,
+      foundCount: found.length,
+      found: found.slice(0, PROBLEM_SUMMARY_LIMIT),
+      unread,
     };
   }
   if ("builtin" in run) {

@@ -83,6 +83,7 @@ test("요구사항 단계가 끝나면 개발 단계의 지시문을 준다", ()
       title: "바뀌는 곳과 실제 변경의 대조",
       builtin: "declared-changes",
     },
+    { id: "comments", title: "주석 규칙", builtin: "comments" },
     { id: "lint", title: "lint", command: [process.execPath, FAKE_LINT_FILE] },
     {
       id: "typecheck",

@@ -128,6 +128,7 @@ test("형식 검사가 통과하면 승인 요청을 기록하고 단계는 넘�
       deviations: [],
     },
     conventions: { path: "docs/conventions.md", status: "none" },
+    comments: null,
   });
   expect(types()).toEqual([
     "work-started",
@@ -394,11 +395,12 @@ test("대화 기록에 사람이 친 글이라고 적혀 있으면 그 사실을
   });
 });
 
-test("열린 작업이 없으면 사용자의 입력을 적지 않는다", () => {
+// 주석 규칙은 열린 작업이 없을 때도 고른다. 그때 사용자가 입력한 턴인지 이 기록으로 확인한다.
+test("열린 작업이 없어도 사용자의 입력을 적는다", () => {
   const result = userTypes(project, "prompt-1");
 
   expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
-  expect(existsSync(join(project, ".b58", "local", "sessions"))).toBe(false);
+  expect(existsSync(join(project, ".b58", "local", "sessions"))).toBe(true);
 });
 
 test("승인을 받는 단계에서는 세션의 종료를 막지 않는다", () => {

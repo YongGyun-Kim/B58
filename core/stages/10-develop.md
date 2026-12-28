@@ -7,6 +7,7 @@ checks:
   - design-format
   - approval
   - declared-changes
+  - comments
   - lint
   - typecheck
   - test
@@ -35,7 +36,12 @@ checks:
 - `any`와 `as unknown as`로 타입 오류를 덮지 않는다.
 - `process.env`와 `import.meta.env`는 설정 모듈 한 곳에서만 읽는다.
 - `setTimeout(…, 0)`, `requestAnimationFrame`, 고정 시간 대기로 타이밍 문제를 덮지 않는다.
-- 주석으로 설명하지 않는다. 설명은 이름, 타입, 테스트로 옮긴다.
+
+## 주석 규칙
+
+출력의 `comments.choice`는 사용자가 이 프로젝트에서 고른 주석 규칙이다. `comments.rule`이 `null`이 아니면 그 지시를 따른다. 컨벤션 문서와 어긋나면 이 지시가 먼저다. `null`이면 주석은 컨벤션 문서와 기존 코드를 따른다.
+
+엔진의 `comments` 검사가 바꾼 파일을 본다. 실패하면 출력의 `found`에 있는 주석을 지운다. 규칙은 사용자가 고른 것이므로 `b58 comments`로 바꾸지 않는다.
 
 ## 바뀌는 곳과 실제 변경
 
