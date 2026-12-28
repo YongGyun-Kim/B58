@@ -62,7 +62,7 @@ export function useCommand(
   const file = join(project, ".b58", "config.json");
   const config = existsSync(file)
     ? JSON.parse(readFileSync(file, "utf8"))
-    : { checks: {} };
+    : { comments: "off", checks: {} };
   config.checks[id] = { command };
   mkdirSync(join(project, ".b58"), { recursive: true });
   writeFileSync(file, JSON.stringify(config));
@@ -72,12 +72,23 @@ export function useLintCommand(project: string, command: string[]): void {
   useCommand(project, "lint", command);
 }
 
-// 검사 명령도 테스트 파일도 없는 프로젝트다.
-export function makeEmptyProject(): string {
-  return mkdtempSync(join(tmpdir(), "b58-empty-"));
+// 주석 규칙을 고른 프로젝트로 만든다. 고르지 않으면 요구사항을 승인할 수 없다.
+export function chooseComments(project: string, rule = "off"): void {
+  mkdirSync(join(project, ".b58"), { recursive: true });
+  writeFileSync(
+    join(project, ".b58", "config.json"),
+    JSON.stringify({ comments: rule }),
+  );
 }
 
-// lint와 테스트 명령을 .b58/config.json에 적고, STORIES의 자동 테스트 기준을 이름에 쓴 테스트 파일을 둔다.
+// 검사 명령도 테스트 파일도 없는 프로젝트다. 주석 규칙은 껐다.
+export function makeEmptyProject(): string {
+  const project = mkdtempSync(join(tmpdir(), "b58-empty-"));
+  chooseComments(project);
+  return project;
+}
+
+// lint와 테스트 명령, 끈 주석 규칙을 .b58/config.json에 적고, STORIES의 자동 테스트 기준을 이름에 쓴 테스트 파일을 둔다.
 // 가짜 검사 명령은 점으로 시작하는 폴더에 둔다. 엔진이 제품 코드로 세지 않아서 빈 프로젝트로 시작한다.
 export function makeProject(): string {
   const project = mkdtempSync(join(tmpdir(), "b58-test-"));

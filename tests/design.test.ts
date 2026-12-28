@@ -1116,6 +1116,7 @@ test("설계 단계가 없던 엔진으로 시작한 작업은 바뀌는 곳 없
   expect(directive.checks.map((check: { id: string }) => check.id)).toEqual([
     "spec-format",
     "approval",
+    "comments",
     "lint",
     "typecheck",
     "test",

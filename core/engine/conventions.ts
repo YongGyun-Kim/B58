@@ -29,7 +29,7 @@ const SOURCE_FILE =
   /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|astro|css|scss|sass|less|html|py|go|rs|java|kt|kts|swift|rb|php|cs|c|cc|cpp|h|hpp|m|dart|ex|exs|scala|lua)$/;
 const DECLARATION_FILE = /\.d\.ts$/;
 const CONFIG_FILE = /\.config\./;
-const SKIPPED_DIRS = new Set([
+export const SKIPPED_DIRS = new Set([
   "node_modules",
   "docs",
   "dist",

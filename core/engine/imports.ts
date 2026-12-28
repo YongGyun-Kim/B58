@@ -9,10 +9,10 @@ import {
   sep,
 } from "node:path";
 
-type Loader = "ts" | "tsx" | "jsx";
+export type Loader = "ts" | "tsx" | "jsx";
 
 // 확장자마다 import를 읽을 때 쓰는 문법이다. .js 파일에도 JSX가 흔해서 jsx로 읽는다.
-const LOADERS: Record<string, Loader> = {
+export const LOADERS: Record<string, Loader> = {
   ".ts": "ts",
   ".mts": "ts",
   ".cts": "ts",
@@ -39,7 +39,7 @@ const NEXT_WRAPPERS = new Set([
   "not-found",
 ]);
 // 실행 파일의 첫 줄(#!)이다. scanImports는 이 줄이 있으면 오류를 내므로 읽기 전에 뺀다.
-const SHEBANG = /^\uFEFF?#!.*/;
+export const SHEBANG = /^\uFEFF?#!.*/;
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 
 const transpilers = new Map<Loader, Bun.Transpiler>();

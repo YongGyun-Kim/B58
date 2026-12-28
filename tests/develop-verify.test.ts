@@ -286,6 +286,7 @@ test("검사 명령이 없는 빈 프로젝트도 요구사항 승인부터 작�
       skipped: expect.stringContaining("설계의 네 조건에 걸리지 않았다"),
       reopened: [],
     },
+    comments: { choice: "off", remaining: null, unread: [] },
     changedFiles: null,
     changedBeforeStart: null,
     mergedSinceStart: null,
@@ -660,7 +661,7 @@ test("개발 단계에서 문서가 바뀌면 형식 검사만 하고 승인을 
     const approval = checkOf(reported.json, "approval");
     expect(approval.output?.status).toBe("changed");
     expect(approval.output?.reason).toContain(
-      "검사 declared-changes, lint, typecheck, test, criteria-tests를 실행하지 않았다",
+      "검사 declared-changes, comments, lint, typecheck, test, criteria-tests를 실행하지 않았다",
     );
     expect(reported.json.next).toContain("review.changes");
     expect(reported.json.review.changes).toEqual({
