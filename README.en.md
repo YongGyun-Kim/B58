@@ -13,7 +13,7 @@ B58 gives a coding agent one development stage at a time, decides whether a stag
 
 [![Release](https://github.com/YongGyun-Kim/B58/actions/workflows/release.yml/badge.svg)](https://github.com/YongGyun-Kim/B58/actions/workflows/release.yml)
 
-This page summarizes the Korean [README.md](README.md) and was last synced with it on 2026-12-28. The details are only in the Korean README: [진행 상황 보기](README.md#진행-상황-보기) (progress views), [Claude Code 연결부](README.md#claude-code-연결부) (hooks and approvals), [설계 단계](README.md#설계-단계) (design stage), [컨벤션 문서](README.md#컨벤션-문서) (conventions document), [기능 지도](README.md#기능-지도) (feature maps), [검증 CLI](README.md#검증-cli) (verification CLI), and [문제 해결](README.md#문제-해결) (troubleshooting).
+This page summarizes the Korean [README.md](README.md) and was last synced with it on 2026-12-29. The details are only in the Korean README: [진행 상황 보기](README.md#진행-상황-보기) (progress views), [Claude Code 연결부](README.md#claude-code-연결부) (hooks and approvals), [설계 단계](README.md#설계-단계) (design stage), [컨벤션 문서](README.md#컨벤션-문서) (conventions document), [기능 지도](README.md#기능-지도) (feature maps), [검증 CLI](README.md#검증-cli) (verification CLI), and [문제 해결](README.md#문제-해결) (troubleshooting).
 
 ## Why B58
 
@@ -84,7 +84,7 @@ Run this once in the project folder.
 b58 init
 ```
 
-`b58 init` writes one skill, one verification agent, and four hook registrations into the project's `.claude/` folder. It keeps the existing settings and other hooks in `.claude/settings.json`. In web projects it also installs the [verification CLI](README.md#검증-cli).
+`b58 init` writes one skill, two agents (a verification agent and an advisor agent), and four hook registrations into the project's `.claude/` folder. It keeps the existing settings and other hooks in `.claude/settings.json`. In web projects it also installs the [verification CLI](README.md#검증-cli).
 
 ### 4. Start a work
 
