@@ -1300,7 +1300,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 ### 반영한 곳
 
-- `README.md`의 "설계 단계" 절, `core/stages/05-requirements.md`, `core/stages/08-design.md`, `core/stages/10-develop.md`, `core/stages/11-verify.md`, `docs/requirements/spec-format.md`의 6절과 7절, `docs/design/design-format.md`, `harness/claude/skills/b58/SKILL.md`
+- `docs/reference.md`의 "설계 단계" 절, `core/stages/05-requirements.md`, `core/stages/08-design.md`, `core/stages/10-develop.md`, `core/stages/11-verify.md`, `docs/requirements/spec-format.md`의 6절과 7절, `docs/design/design-format.md`, `harness/claude/skills/b58/SKILL.md`
 
 ## D35. 컨벤션 문서
 
@@ -1344,7 +1344,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 | 승인 | 요구사항 문서와 함께 승인한다. 설계 단계가 있는 작업은 승인 묶음에 컨벤션 문서를 넣는다 | 컨벤션 문서만의 단계를 둔다 | 첫 작업의 비용을 승인 한 번으로 둔다. 승인 뒤에 컨벤션 문서가 바뀌면 다시 승인받는다 |
 | 문서가 필요한지 | `b58 start` 때 제품 코드가 있었는지로 정한다. 기능 지도보다 넓은 확장자를 본다 | 지금 제품 코드가 있는지로 정한다 | 빈 프로젝트의 첫 작업이 코드를 만들어도 그 작업에 문서를 요구하지 않는다. 다른 언어의 저장소를 빈 프로젝트로 보지 않는다 |
 | 빈 프로젝트의 스택 | 화면이 있고 주소가 하나면 Vite와 React, 주소가 여럿이거나 API가 있으면 Next.js, 화면이 없으면 Node와 TypeScript. 요구사항 문서의 "결정"에 근거 `제약`으로 쓴다 | 언제나 Next.js | 주소가 하나인 화면에는 라우터와 서버가 필요 없다. 검증 CLI의 기본 주소도 Vite 개발 서버다(D29) |
-| 빈 프로젝트의 규칙 | 가드레일 킷의 규칙 가운데 strict 모드, `any`와 `as unknown as` 금지, 환경 변수는 설정 모듈에서만 읽기, 고정 시간 대기 금지, 설명하는 주석 금지를 개발 단계의 지시문에 적는다. 주석 금지는 D42에서 사용자가 고르는 규칙으로 바꾸고 지시문에서 뺐다 | 가드레일 킷의 lint 도구를 설치한다 | lint 도구를 프로젝트에 넣는 설치 명령이 아직 없다(README의 "프로젝트의 검사 명령 확인"). 설치하면 lint 설정과 의존성이 바뀐다 |
+| 빈 프로젝트의 규칙 | 가드레일 킷의 규칙 가운데 strict 모드, `any`와 `as unknown as` 금지, 환경 변수는 설정 모듈에서만 읽기, 고정 시간 대기 금지, 설명하는 주석 금지를 개발 단계의 지시문에 적는다. 주석 금지는 D42에서 사용자가 고르는 규칙으로 바꾸고 지시문에서 뺐다 | 가드레일 킷의 lint 도구를 설치한다 | lint 도구를 프로젝트에 넣는 설치 명령이 아직 없다(`docs/reference.md`의 "프로젝트의 검사 명령 확인"). 설치하면 lint 설정과 의존성이 바뀐다 |
 | 설계를 건너뛴 작업의 다른 점 | 에이전트가 사용자에게 묻고 멈춘다. 허락하면 "컨벤션과 다른 점"만 있는 설계 문서를 쓰고 다시 승인받는다 | 설계 단계를 다시 연다 | 설계의 네 조건과 관계없는 일로 단계를 다시 열지 않는다. 승인 장치만 쓴다 |
 | 컨벤션 문서를 바꾼 작업 | 시작할 때의 해시와 다르면 설계 문서가 있어야 하고 "컨벤션과 다른 점"이 `없음`이면 안 된다 | 확인하지 않는다 | 컨벤션이 승인 요청에 보이지 않은 채 바뀌지 않게 한다 |
 | 검사하는 단계 | 요구사항, 설계, 개발, 검증, 기능 지도 단계마다. 승인을 기다리는 동안에도 실행하는 문서 검사에 넣는다 | 요구사항 단계에서만 | 개발 중에 근거 파일을 지우거나 옮기면 그 줄이 틀린다 |
@@ -1377,7 +1377,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 ### 반영한 곳
 
-- `README.md`의 "컨벤션 문서" 절, `core/stages/05-requirements.md`, `core/stages/08-design.md`, `core/stages/10-develop.md`, `docs/design/design-format.md`
+- `docs/reference.md`의 "컨벤션 문서" 절, `core/stages/05-requirements.md`, `core/stages/08-design.md`, `core/stages/10-develop.md`, `docs/design/design-format.md`
 
 ## D36. 작업의 진행 상황을 사람이 보는 방법
 
@@ -1476,7 +1476,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 ### 반영한 곳
 
-- `README.md`의 "진행 상황 보기" 절과 명령 표, `harness/claude/skills/b58/SKILL.md`, `core/engine/cli.ts`의 사용법
+- `docs/reference.md`의 "진행 상황 보기" 절과 명령 표, `harness/claude/skills/b58/SKILL.md`, `core/engine/cli.ts`의 사용법
 
 ## D37. 대시보드를 칸반 보드로 보여 준다
 
@@ -1559,7 +1559,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 ### 반영한 곳
 
-- `README.md`의 "진행 상황 보기" 절
+- `docs/reference.md`의 "진행 상황 보기" 절
 
 ## D38. 작업이 많아도 보드를 쓸 수 있게 하고, 작업의 자세한 내용을 다이얼로그로 연다
 
@@ -1638,7 +1638,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 ### 반영한 곳
 
-- `README.md`의 "대시보드" 절과 "진행 상황 보기의 한계" 절
+- `docs/reference.md`의 "대시보드" 절과 "진행 상황 보기의 한계" 절
 
 ## D39. 보드에 검색, 빠른 필터, 기간 필터를 더한다
 
@@ -1718,7 +1718,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 ### 반영한 곳
 
-- `README.md`의 "대시보드" 절과 "진행 상황 보기의 한계" 절
+- `docs/reference.md`의 "대시보드" 절과 "진행 상황 보기의 한계" 절
 
 ## D40. 같은 검사가 거듭 실패하면 판단 에이전트의 진단을 받고, 그래도 실패하면 멈춘다
 
@@ -1776,7 +1776,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 - `core/engine/retry.ts`, `record.ts`, `commands.ts`, `hooks.ts`, `dashboard.ts`, `dashboard-page.ts`
 - `harness/claude/agents/b58-advisor.md`, `harness/claude/skills/b58/SKILL.md`, `core/stages/10-develop.md`, `core/stages/11-verify.md`
-- `README.md`의 "Claude Code 연결부" 절과 "대시보드" 절
+- `docs/reference.md`의 "Claude Code 연결부" 절과 "대시보드" 절
 - `trials/cases/stuck.*`, `trials/fixtures/slug-lint-code/`
 
 ## D41. 작업 중에 받아 온 main의 변경은 이 작업의 변경으로 세지 않는다
@@ -1826,7 +1826,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 - `core/engine/git.ts`의 `workBase`, `core/engine/commands.ts`, `design.ts`, `features.ts`
 - `harness/claude/agents/b58-verifier.md`, `harness/claude/agents/b58-advisor.md`, `harness/claude/skills/b58/SKILL.md`
-- `README.md`의 "작업 중에 main을 받아 왔을 때" 절
+- `docs/reference.md`의 "작업 중에 main을 받아 왔을 때" 절
 
 ## D42. 코드의 주석을 금지할지 사용자가 프로젝트마다 고르고, 고른 규칙을 엔진이 검사한다
 
@@ -1871,7 +1871,7 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 
 - `core/engine/comments.ts`, `core/checks/comments.json`, `core/engine/commands.ts`, `checks.ts`, `hooks.ts`, `cli.ts`
 - `core/stages/05-requirements.md`, `10-develop.md`, `11-verify.md`, `harness/claude/skills/b58/SKILL.md`
-- `README.md`의 "주석 규칙" 절
+- `docs/reference.md`의 "주석 규칙" 절
 
 ## D43. 주석 규칙은 훅이 남긴 확인 기록이 있을 때만 엔진이 저장한다
 
@@ -1912,4 +1912,4 @@ C는 AI-DLC의 방식이다. AI-DLC는 사용자가 입력할 때 `HUMAN_TURN` �
 ### 반영한 곳
 
 - `core/engine/comments.ts`, `local.ts`, `hooks.ts`, `cli.ts`
-- `README.md`의 "주석 규칙" 절과 훅 표, `docs/features/b58.md`
+- `docs/reference.md`의 "주석 규칙" 절과 훅 표, `docs/features/b58.md`

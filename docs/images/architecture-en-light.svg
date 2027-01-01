@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 64 975 442" width="975" height="442" role="img" aria-label="B58 architecture. The main agent reports to the engine and gets instructions and verdicts. Hooks read your input and the commands to confirm approvals and guard the record. The engine runs the checks and writes the work record. The verification agent gets criteria from the engine, operates the product, and sends its verdict to the engine. Criteria in the feature map are passed on to the next work.">
+<title>B58 architecture. The main agent reports to the engine and gets instructions and verdicts. Hooks read your input and the commands to confirm approvals and guard the record. The engine runs the checks and writes the work record. The verification agent gets criteria from the engine, operates the product, and sends its verdict to the engine. Criteria in the feature map are passed on to the next work.</title>
+<style>
+rect{fill:#ffffff;stroke:#a4a4ac;stroke-width:1.25}
+.engine rect{stroke:#232327;stroke-width:1.75}
+.edge{fill:none;stroke:#7c7c86;stroke-width:1.25}
+marker path{fill:#7c7c86}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;text-anchor:middle}
+.title{fill:#232327;font-size:16px;font-weight:600}
+.service{fill:#5c5c66;font-size:12.5px}
+.label{fill:#5c5c66;font-size:13px}
+.start{text-anchor:start}.end{text-anchor:end}
+</style>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z"/></marker></defs>
+<path class="edge" d="M179 290 L246 290" marker-end="url(#arrow)"/>
+<path class="edge" d="M330 260 L330 140" marker-end="url(#arrow)"/>
+<path class="edge" d="M414 110 L590 110 Q600 110 600 120 L600 260" marker-end="url(#arrow)"/>
+<path class="edge" d="M414 280 L516 280" marker-end="url(#arrow)"/>
+<path class="edge" d="M516 300 L414 300" marker-end="url(#arrow)"/>
+<path class="edge" d="M684 272 L730 272 Q740 272 740 262 L740 120 Q740 110 750 110 L786 110" marker-end="url(#arrow)"/>
+<path class="edge" d="M684 300 L786 300" marker-end="url(#arrow)"/>
+<path class="edge" d="M640 320 L640 390 Q640 400 650 400 L860 400 Q870 400 870 410 L870 430" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path class="edge" d="M330 320 L330 430" marker-end="url(#arrow)"/>
+<path class="edge" d="M414 460 L516 460" marker-end="url(#arrow)"/>
+<path class="edge" d="M372 430 L372 390 Q372 380 382 380 L590 380 Q600 380 600 370 L600 320" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<text class="label" x="212" y="282">request</text>
+<text class="label" x="212" y="307">approval</text>
+<text class="label end" x="320" y="204">your input, commands</text>
+<text class="label start" x="426" y="101">confirms approval, guards record</text>
+<text class="label" x="465" y="272">reports</text>
+<text class="label" x="465" y="317">instructs</text>
+<text class="label end" x="731" y="195">writes</text>
+<text class="label" x="735" y="317">runs</text>
+<text class="label" x="755" y="392">checks criteria, passes them on</text>
+<text class="label end" x="320" y="379">hands over verification</text>
+<text class="label" x="465" y="452">operates</text>
+<text class="label" x="486" y="372">gets criteria, sends verdict</text>
+<g class="hook">
+<rect x="246" y="80" width="168" height="60" rx="10"/>
+<text class="title" x="330" y="108">Hooks</text>
+<text class="service" x="330" y="128">4 hooks</text>
+</g>
+<g class="log">
+<rect x="786" y="80" width="168" height="60" rx="10"/>
+<text class="title" x="870" y="108">Work record</text>
+<text class="service" x="870" y="128">events.jsonl · evidence</text>
+</g>
+<g class="user">
+<rect x="11" y="260" width="168" height="60" rx="10"/>
+<text class="title" x="95" y="288">You</text>
+<text class="service" x="95" y="308">chat input</text>
+</g>
+<g class="main">
+<rect x="246" y="260" width="168" height="60" rx="10"/>
+<text class="title" x="330" y="288">Main agent</text>
+<text class="service" x="330" y="308">Claude Code · /b58</text>
+</g>
+<g class="engine">
+<rect x="516" y="260" width="168" height="60" rx="10"/>
+<text class="title" x="600" y="288">B58 engine</text>
+<text class="service" x="600" y="308">b58 CLI</text>
+</g>
+<g class="checks">
+<rect x="786" y="260" width="168" height="60" rx="10"/>
+<text class="title" x="870" y="288">Checks</text>
+<text class="service" x="870" y="308">lint · types · tests</text>
+</g>
+<g class="verifier">
+<rect x="246" y="430" width="168" height="60" rx="10"/>
+<text class="title" x="330" y="458">Verification agent</text>
+<text class="service" x="330" y="478">Subagent</text>
+</g>
+<g class="app">
+<rect x="516" y="430" width="168" height="60" rx="10"/>
+<text class="title" x="600" y="458">Product</text>
+<text class="service" x="600" y="478">verification CLI</text>
+</g>
+<g class="map">
+<rect x="786" y="430" width="168" height="60" rx="10"/>
+<text class="title" x="870" y="458">Feature map</text>
+<text class="service" x="870" y="478">docs/features</text>
+</g>
+</svg>
