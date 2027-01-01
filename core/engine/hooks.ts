@@ -1,13 +1,16 @@
 import { join, relative, resolve, sep } from "node:path";
 import { approvalStatus, VERIFIER_AGENT } from "./checks.ts";
+import { isTypedAfterReports } from "./comments.ts";
 import { recordAdvice, recordVerification } from "./commands.ts";
 import { loadChecks, loadStages, stageHasBuiltin } from "./definitions.ts";
 import { isRecord } from "./errors.ts";
 import {
   CANCEL_REQUEST,
+  clearCommentsGrant,
   clearGrant,
   isSessionId,
   readSession,
+  writeCommentsGrant,
   writeGrant,
   writeSession,
 } from "./local.ts";
@@ -56,12 +59,6 @@ const RECORD_MENTION = /(^|[^A-Za-z0-9_])\.b58(?![A-Za-z0-9_-])/i;
 const ENGINE_WORD =
   /(?:^|[;&|(`\n])\s*(?:[A-Za-z_]\w*=\S*\s+)*["']?(?:[^\s;&|()'"`]*\/)?b58["']?(?=\s|$)/gi;
 const COMMAND_END = /[;&|\n]/;
-// 앞에 다른 낱말을 붙이거나 변수로 적은 호출은 ENGINE_WORD가 찾지 못한다. 규칙을 바꾸는 호출을 확인하는 곳은 이 훅뿐이라서 글자로도 찾는다.
-const QUOTING = /["'\\]/g;
-const ENGINE_MENTION = /b58/i;
-const RULE_MENTION =
-  /(?:^|\s)comments\s+(?:--\w+[\s=]+\S+\s+)?(?:off|new|all|\$|`)|\bxargs\s[^;&|\n]*b58\s+comments(?=\s|$)/gi;
-const REPORT_MENTION = /(?:^|\s)(?:report|start)(?=[\s;&|)]|$)/;
 const FINISHED_TASK =
   /^(completed|failed|killed|stopped|cancell?ed|done|error)/i;
 const NOT_WAITED_TASK_TYPES = ["shell"];
@@ -114,13 +111,6 @@ const DENY_REPORT_BEFORE_ADVICE = `b58 report 호출을 거부했다. 같은 검
 const DENY_REPORT_BEFORE_ANSWER =
   "b58 report 호출을 거부했다. 작업이 멈춤 상태이고, 멈춘 뒤에 사용자가 직접 입력한 턴이 아니다. b58 next의 retry에 있는 막힌 검사와 원인을 사용자에게 보고하고 멈춘다.";
 
-const DENY_DELEGATED_COMMENTS =
-  "b58 comments는 메인 세션이 실행한다. 이 호출을 거부했다. 맡은 일의 결과를 정리해서 돌려준다.";
-const DENY_COMMENTS =
-  "b58 comments 호출을 거부했다. 주석 규칙은 마지막 b58 report 뒤에 사용자가 직접 입력한 턴에서만 바꾼다. 이 턴은 그런 턴이 아니다. 주석 검사가 실패했으면 규칙을 바꾸지 않고 주석을 지운다. 규칙을 바꿔야 하면 사용자에게 묻고 멈춘다.";
-const RULE_MENTION_NOTE =
-  "셸 명령의 글자에 이 명령이 들어 있으면 실행하지 않는 명령도 거부한다. 글을 찾을 때는 Grep이나 Read 도구를 쓴다.";
-
 function deny(reason: string): HookResult {
   return { code: 2, stderr: reason };
 }
@@ -157,53 +147,16 @@ function namedWork(name: string, words: string[]): string | null {
   return value !== undefined && WORK_ID.test(value) ? value : null;
 }
 
-type LocatedCall = EngineCall & { start: number; end: number };
-
-function locateCalls(command: string): LocatedCall[] {
-  const calls: LocatedCall[] = [];
+export function engineCalls(command: string): EngineCall[] {
+  const calls: EngineCall[] = [];
   for (const match of command.matchAll(ENGINE_WORD)) {
-    const from = match.index + match[0].length;
-    const [segment = ""] = command.slice(from).split(COMMAND_END);
+    const rest = command.slice(match.index + match[0].length);
+    const [segment = ""] = rest.split(COMMAND_END);
     const words = segment.split(/\s+/).map((word) => word.replace(/["']/g, ""));
     const name = words.find((word) => ENGINE_COMMANDS.includes(word));
-    if (name === undefined) continue;
-    const end = from + segment.length;
-    calls.push({ name, work: namedWork(name, words), start: match.index, end });
+    if (name !== undefined) calls.push({ name, work: namedWork(name, words) });
   }
   return calls;
-}
-
-export function engineCalls(command: string): EngineCall[] {
-  return locateCalls(command).map(({ name, work }) => ({ name, work }));
-}
-
-// 주석 규칙을 바꾸는 호출이 있는지 본다. chained는 같은 명령에서 보고나 시작 뒤에 이어 쓴 것이다. 그 보고의 결과를 이 훅이 볼 수 없다.
-// 알아본 호출의 인자는 빼고 찾는다. 작업의 제목에 든 글을 호출로 읽지 않는다.
-export function findRuleChange(
-  command: string,
-): { chained: boolean; mentioned: boolean } | null {
-  const calls = locateCalls(command);
-  const rest = calls.reduce(
-    (left, { start, end }) =>
-      left.slice(0, start) + " ".repeat(end - start) + left.slice(end),
-    command.replace(QUOTING, " "),
-  );
-  const hidden = ENGINE_MENTION.test(rest);
-  const mentions = hidden
-    ? [...rest.matchAll(RULE_MENTION)].map((match) => match.index)
-    : [];
-  const direct = calls
-    .filter((call) => call.name === "comments")
-    .map((call) => call.start);
-  if (mentions.length + direct.length === 0) return null;
-  const last = Math.max(...mentions, ...direct);
-  const chained =
-    calls.some(
-      ({ name, start }) =>
-        start < last && (name === "report" || name === "start"),
-    ) ||
-    (hidden && REPORT_MENTION.test(rest.slice(0, last)));
-  return { chained, mentioned: direct.length === 0 };
 }
 
 function touchedWorks(root: string, calls: EngineCall[]): string[] {
@@ -320,22 +273,18 @@ function confirmReport(
   });
 }
 
-// 주석 검사가 실패했을 때 에이전트가 규칙을 끄고 지나가지 못하게 한다.
-// 이 세션이 진행하던 열린 작업이 있으면 마지막 보고나 작업의 시작보다 뒤에 사용자가 입력한 턴이어야 한다.
-function refuseComments(root: string, input: HookInput): string | null {
+function confirmComments(root: string, input: HookInput): void {
+  clearCommentsGrant(root);
   const session = input.session_id;
   const prompt = text(input.prompt_id);
-  if (!isSessionId(session) || prompt === null) return DENY_COMMENTS;
-  const known = readSession(root, session);
-  const typed = known?.prompts.find((item) => item.id === prompt);
-  if (known === null || typed === undefined) return DENY_COMMENTS;
-  const late = listOpenWorks(root).some(
-    ({ state }) =>
-      known.works.includes(state.id) &&
-      typed.at <= (state.lastReport?.at ?? state.startedAt),
+  if (text(input.agent_id) !== null) return;
+  if (!isSessionId(session) || prompt === null) return;
+  const typed = readSession(root, session)?.prompts.find(
+    (item) => item.id === prompt,
   );
-  const host = transcriptOrigin(input.transcript_path, prompt) === "host";
-  return late || host ? DENY_COMMENTS : null;
+  if (typed === undefined || !isTypedAfterReports(root, typed.at)) return;
+  if (transcriptOrigin(input.transcript_path, prompt) === "host") return;
+  writeCommentsGrant(root, typed.at);
 }
 
 function preToolUse(input: HookInput): HookResult {
@@ -365,16 +314,7 @@ function preToolUse(input: HookInput): HookResult {
     return deny(DENY_HOOK_COMMAND);
   }
   if (delegated && progress.length > 0) return deny(DENY_DELEGATED_PROGRESS);
-  const change = findRuleChange(command);
-  const note = change?.mentioned === true ? ` ${RULE_MENTION_NOTE}` : "";
-  if (delegated && change !== null) return deny(DENY_DELEGATED_COMMENTS + note);
   if (RECORD_MENTION.test(command)) return deny(DENY_RECORD_SHELL);
-  if (change !== null) {
-    const refusal = change.chained
-      ? DENY_COMMENTS
-      : refuseComments(place.root, input);
-    if (refusal !== null) return deny(refusal + note);
-  }
   for (const call of calls.filter((item) => item.name === "approve")) {
     const refusal = confirmApproval(place.root, input, call);
     if (refusal !== null) return deny(refusal);
@@ -386,6 +326,9 @@ function preToolUse(input: HookInput): HookResult {
   for (const call of calls.filter((item) => item.name === "report")) {
     const refusal = confirmReport(place.root, input, call);
     if (refusal !== null) return deny(refusal);
+  }
+  if (calls.some((call) => call.name === "comments")) {
+    confirmComments(place.root, input);
   }
   const session = input.session_id;
   if (progress.length > 0 && isSessionId(session)) {
@@ -614,6 +557,7 @@ function userPromptSubmit(input: HookInput): HookResult {
   const prompt = text(input.prompt);
   const id = text(input.prompt_id);
   if (place === null || !isSessionId(session)) return ALLOW;
+  clearCommentsGrant(place.root);
   if (prompt === null || id === null || isHostPrompt(prompt)) return ALLOW;
   if (text(input.agent_id) !== null) return ALLOW;
   // 승인(b58 approve), 그만두기(b58 cancel), 이어서 하기(b58 report), 주석 규칙 고르기(b58 comments)가 이 기록을 쓴다.

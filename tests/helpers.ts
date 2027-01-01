@@ -340,6 +340,28 @@ export function callsReport(
   });
 }
 
+export function callsComments(
+  project: string,
+  promptId: string | undefined,
+  rule: string,
+  extra: object = {},
+) {
+  return hook(project, "pre-tool-use", {
+    session_id: SPEC_SESSION,
+    prompt_id: promptId,
+    tool_name: "Bash",
+    tool_input: { command: `b58 comments ${rule}` },
+    ...extra,
+  });
+}
+
+export function userChoosesComments(project: string, rule: string) {
+  const prompt = `prompt-comments-${rule}`;
+  userTypes(project, prompt, "주석 규칙을 바꿔 줘");
+  callsComments(project, prompt, rule);
+  return b58(project, "comments", rule);
+}
+
 export function requestApproval(
   project: string,
   work: string,

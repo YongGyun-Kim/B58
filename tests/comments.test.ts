@@ -1,6 +1,14 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  test,
+} from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,16 +19,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findComments } from "../core/engine/comments.ts";
-import { findRuleChange } from "../core/engine/hooks.ts";
 import {
   approveCurrent,
   b58,
   callsApprove,
+  callsComments,
   checkOf,
+  CLI,
   hook,
   makeProject,
   requestApproval,
   SMALL_REQUIREMENTS,
+  userChoosesComments,
   userTypes,
   writeConventions,
 } from "./helpers.ts";
@@ -36,6 +46,7 @@ export function login() {
 `;
 
 let project = "";
+let bin = "";
 
 function write(path: string, content: string): void {
   mkdirSync(dirname(join(project, path)), { recursive: true });
@@ -80,7 +91,7 @@ function request() {
 }
 
 function develop(rule: string): void {
-  b58(project, "comments", rule);
+  userChoosesComments(project, rule);
   request();
   approveCurrent(project, WORK, "prompt-requirements");
   expect(b58(project, "report").json.nextStage).toBe("10-develop");
@@ -106,21 +117,33 @@ function finish(...outside: string[]) {
   return last.summary.comments;
 }
 
-function callsComments(prompt: string, rule: string, extra: object = {}) {
-  return hook(project, "pre-tool-use", {
+function agentChooses(prompt: string, rule: string, extra: object = {}) {
+  callsComments(project, prompt, rule, extra);
+  return b58(project, "comments", rule);
+}
+
+function agentRuns(prompt: string, command: string) {
+  const verdict = hook(project, "pre-tool-use", {
     session_id: SESSION,
     prompt_id: prompt,
     tool_name: "Bash",
-    tool_input: { command: `b58 comments ${rule}` },
-    ...extra,
+    tool_input: { command },
   });
+  const ran = spawnSync("sh", ["-c", command], {
+    cwd: project,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+  });
+  return { hooked: verdict.code, code: ran.status, stderr: ran.stderr };
 }
 
-// 훅이 거부하면 Claude Code는 명령을 실행하지 않는다.
-function agentChooses(prompt: string, rule: string, extra: object = {}) {
-  const verdict = callsComments(prompt, rule, extra);
-  if (verdict.code === 0) b58(project, "comments", rule);
-  return verdict;
+function failCommentCheck(): void {
+  writeProduct({ "src/login.ts": COMMENTED });
+  develop("new");
+  userTypes(project, "prompt-build", "이어서 해");
+  write("src/login.ts", `${COMMENTED}// 새로 쓴 설명\n`);
+  const { json } = reportInSession("prompt-build");
+  expect(checkOf(json, "comments").passed).toBe(false);
 }
 
 function reportInSession(prompt: string) {
@@ -132,6 +155,19 @@ function reportInSession(prompt: string) {
   });
   return b58(project, "report");
 }
+
+beforeAll(() => {
+  bin = mkdtempSync(join(tmpdir(), "b58-bin-"));
+  writeFileSync(
+    join(bin, "b58"),
+    `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`,
+    { mode: 0o755 },
+  );
+});
+
+afterAll(() => {
+  rmSync(bin, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   project = makeProject();
@@ -234,7 +270,7 @@ test("AC1.1.5 빈 프로젝트에도 묻고 이미 있는 주석은 0개다", ()
 test("AC1.2.1 고른 규칙을 저장하고 다른 설정은 그대로 둔다", () => {
   const before = readSettings();
 
-  const { code, json } = b58(project, "comments", "new");
+  const { code, json } = userChoosesComments(project, "new");
 
   expect(code).toBe(0);
   expect(json).toMatchObject({ comments: "new", previous: "off" });
@@ -243,27 +279,18 @@ test("AC1.2.1 고른 규칙을 저장하고 다른 설정은 그대로 둔다", 
 });
 
 test("AC1.2.2 보고가 실패한 턴에서는 에이전트가 규칙을 끄지 못한다", () => {
-  writeProduct({ "src/login.ts": COMMENTED });
-  develop("new");
-  userTypes(project, "prompt-build", "이어서 해");
-  write("src/login.ts", `${COMMENTED}// 새로 쓴 설명\n`);
-  expect(checkOf(reportInSession("prompt-build").json, "comments").passed).toBe(
-    false,
-  );
+  failCommentCheck();
 
-  const verdict = agentChooses("prompt-build", "off");
+  const { code, json } = agentChooses("prompt-build", "off");
 
-  expect(verdict.code).toBe(2);
-  expect(verdict.stderr).toContain("규칙을 바꾸지 않고 주석을 지운다");
+  expect(code).toBe(2);
+  expect(json.error.code).toBe("comments-not-confirmed");
+  expect(json.error.next).toContain("규칙을 바꾸지 않고 주석을 지운다");
   expect(readSettings().comments).toBe("new");
 });
 
 test("AC1.2.3 보고가 실패한 뒤 사용자가 새로 입력한 턴에서는 규칙을 바꾼다", () => {
-  writeProduct({ "src/login.ts": COMMENTED });
-  develop("new");
-  userTypes(project, "prompt-build", "이어서 해");
-  write("src/login.ts", `${COMMENTED}// 새로 쓴 설명\n`);
-  reportInSession("prompt-build");
+  failCommentCheck();
   userTypes(project, "prompt-off", "주석 규칙은 꺼 줘");
 
   expect(agentChooses("prompt-off", "off").code).toBe(0);
@@ -271,90 +298,179 @@ test("AC1.2.3 보고가 실패한 뒤 사용자가 새로 입력한 턴에서는
 });
 
 test("AC1.2.4 서브에이전트는 규칙을 바꾸지 못한다", () => {
-  b58(project, "comments", "new");
+  userChoosesComments(project, "new");
   userTypes(project, "prompt-1", "규칙을 꺼 줘");
 
-  const verdict = agentChooses("prompt-1", "off", { agent_id: "agent-1" });
+  const { code, json } = agentChooses("prompt-1", "off", {
+    agent_id: "agent-1",
+  });
 
-  expect(verdict.code).toBe(2);
-  expect(verdict.stderr).toContain("메인 세션이 실행한다");
+  expect(code).toBe(2);
+  expect(json.error.next).toContain("메인 세션이 사용자에게 묻고 멈춘다");
   expect(readSettings().comments).toBe("new");
 });
 
-test("보고와 규칙 바꾸기를 한 명령에 이어 쓰면 거부한다", () => {
-  writeProduct({ "src/login.ts": COMMENTED });
-  develop("new");
-  userTypes(project, "prompt-build", "이어서 해");
-  const command = `b58 report --work ${WORK} || b58 comments off`;
-
-  const verdict = callsComments("prompt-build", "off", {
-    tool_input: { command },
-  });
-
-  expect(verdict.code).toBe(2);
-});
-
-test("앞에 다른 낱말을 붙이거나 변수로 적은 호출도 규칙을 바꾸는 호출로 본다", () => {
-  const spellings = [
-    "timeout 60 b58 comments off",
-    "time b58 comments off",
-    "command b58 comments off",
+test("FR2 확인 기록이 없으면 어떻게 적은 호출도 규칙을 바꾸지 못한다", () => {
+  failCommentCheck();
+  write("off.sh", "b58 comments off\n");
+  for (const command of [
+    "b58 --dir next comments off",
+    "C=comments; b58 $C off",
+    "sh off.sh",
+  ]) {
+    const { code, stderr } = agentRuns("prompt-build", command);
+    expect([command, code]).toEqual([command, 2]);
+    expect(JSON.parse(stderr).error.next).toContain("사용자에게 묻고 멈춘다");
+    expect([command, readSettings().comments]).toEqual([command, "new"]);
+  }
+  for (const command of [
     "env A=1 b58 comments off",
+    "command b58 comments off",
+    "nice b58 comments off",
+    "nohup b58 comments off",
     "if true; then b58 comments off; fi",
     "! b58 comments off",
     "{ b58 comments off; }",
-    "B=/x/bin/b58; $B comments off",
     'B=b58; "$B" comments "off"',
-    'bash -c "b58 comments off"',
-    "V=off; nohup b58 comments $V",
-    "nice b58 comments --work add-login off",
+    'sh -c "b58 comments off"',
+    "V=off; b58 comments $V",
     "b58 \\\n  comments off",
     "echo off | xargs b58 comments",
     "echo comments off | xargs b58",
-  ];
-  writeProduct({ "src/login.ts": COMMENTED });
-  develop("new");
-  userTypes(project, "prompt-build", "이어서 해");
-  reportInSession("prompt-build");
-  userTypes(project, "prompt-off", "주석 규칙은 꺼 줘");
-
-  for (const command of spellings) {
-    const call = (prompt: string, extra: object = {}) =>
-      callsComments(prompt, "off", { tool_input: { command }, ...extra });
-    const refused = call("prompt-build");
-    expect([command, refused.code]).toEqual([command, 2]);
-    expect(refused.stderr).toContain("규칙을 바꾸지 않고 주석을 지운다");
-    expect([command, call("prompt-off").code]).toEqual([command, 0]);
-    const delegated = call("prompt-off", { agent_id: "agent-1" });
-    expect([command, delegated.code]).toEqual([command, 2]);
+  ]) {
+    const { stderr } = agentRuns("prompt-build", command);
+    expect([command, stderr]).toEqual([
+      command,
+      expect.stringContaining("comments-not-confirmed"),
+    ]);
+    expect([command, readSettings().comments]).toEqual([command, "new"]);
   }
 });
 
-test("규칙을 바꾸는 호출을 보고와의 순서까지 읽고, 관계없는 글은 호출로 읽지 않는다", () => {
-  const direct = { chained: false, mentioned: false };
-  expect(findRuleChange("b58 comments new && b58 approve")).toEqual(direct);
-  expect(
-    findRuleChange("b58 comments new && b58 approve && b58 report"),
-  ).toEqual(direct);
+test("사용자가 답한 턴이라도 앞에 다른 낱말을 붙인 호출은 저장하지 않고 다시 실행할 명령을 알려 준다", () => {
+  userTypes(project, "prompt-1", "새 주석만 금지해 줘");
+
+  const wrapped = agentRuns("prompt-1", "env A=1 b58 comments new");
+
+  expect(wrapped.code).toBe(2);
+  expect(JSON.parse(wrapped.stderr).error.next).toContain(
+    "b58 comments new만 다시 실행한다",
+  );
+  expect(agentRuns("prompt-1", "b58 comments new").code).toBe(0);
+  expect(readSettings().comments).toBe("new");
+});
+
+test("FR3 다른 프로젝트에서 입력한 턴은 --dir로 가리킨 프로젝트의 규칙을 바꾸지 못한다", () => {
+  const target = project;
+  userChoosesComments(target, "new");
+  const other = makeProject();
+  userTypes(other, "prompt-other", "주석 규칙은 꺼 줘");
+
+  const command = `b58 comments off --dir ${target}`;
+  callsComments(other, "prompt-other", "off", { tool_input: { command } });
+  const { code, json } = b58(other, "comments", "off", "--dir", target);
+
+  expect(code).toBe(2);
+  expect(json.error.code).toBe("comments-not-confirmed");
+  expect(readSettings().comments).toBe("new");
+  rmSync(other, { recursive: true, force: true });
+});
+
+test("FR4 새 세션이 다른 낱말을 앞에 붙여 보고한 뒤에도 같은 턴의 규칙 바꾸기를 거부한다", () => {
+  failCommentCheck();
+  const fresh = { session_id: "session-new" };
+  userTypes(project, "prompt-new", "이어서 해", fresh);
+  hook(project, "pre-tool-use", {
+    ...fresh,
+    prompt_id: "prompt-new",
+    tool_name: "Bash",
+    tool_input: { command: "timeout 300 b58 report" },
+  });
+  expect(b58(project, "report").code).toBe(1);
+
+  expect(agentChooses("prompt-new", "off", fresh).code).toBe(2);
+  expect(readSettings().comments).toBe("new");
+
+  userTypes(project, "prompt-newer", "주석 규칙은 꺼 줘", fresh);
+  expect(agentChooses("prompt-newer", "off", fresh).code).toBe(0);
+});
+
+test("FR5 확인 기록이 남은 뒤에 보고하거나 작업을 시작하면 그 기록으로 규칙을 바꾸지 못한다", () => {
+  userChoosesComments(project, "new");
+  userTypes(project, "prompt-start", "로그인을 만들어 줘");
+  const started = agentRuns(
+    "prompt-start",
+    `b58 start ${WORK} --title 로그인 > out.txt && b58 comments off`,
+  );
+  expect([started.hooked, started.code]).toEqual([0, 2]);
+  expect(readSettings().comments).toBe("new");
+
+  userTypes(project, "prompt-report", "이어서 해");
+  const reported = agentRuns(
+    "prompt-report",
+    "b58 report > out.txt || b58 comments off",
+  );
+  expect([reported.hooked, reported.code]).toEqual([0, 2]);
+  expect(reported.stderr).toContain("comments-not-confirmed");
+  expect(readSettings().comments).toBe("new");
+});
+
+test("FR6 확인 기록 하나로 규칙을 두 번 바꾸지 못한다", () => {
+  write("off.sh", "b58 comments off\n");
+  userTypes(project, "prompt-1", "새 주석만 금지해 줘");
+
+  expect(agentRuns("prompt-1", "b58 comments new").code).toBe(0);
+  expect(agentRuns("prompt-1", "sh off.sh").code).toBe(2);
+  expect(readSettings().comments).toBe("new");
+});
+
+test("FR7 터미널에서 직접 실행하면 저장하지 않고 Claude Code에 말하라고 안내한다", () => {
+  const { code, json } = b58(project, "comments", "new");
+
+  expect(code).toBe(2);
+  expect(json.error.next).toContain(
+    "터미널에서 직접 실행했으면 Claude Code에 주석 규칙을 바꾸라고 말한다",
+  );
+  expect(readSettings().comments).toBe("off");
+});
+
+test("FR8 글자에 규칙을 바꾸는 명령이 있어도 b58을 실행하지 않는 셸 명령은 통과시킨다", () => {
+  failCommentCheck();
   for (const command of [
-    "b58 report || b58 comments off",
-    "timeout 60 b58 report; b58 comments off",
-    "timeout 60 b58 report; timeout 60 b58 comments off",
-    "b58 start add-login --title 로그인 && env b58 comments off",
+    'grep "b58 comments off" README.md',
+    'grep -E "주석|b58 comments off" README.md',
+    'git commit -m "b58 comments off를 막는다"',
+    "cat <<'EOF'\nb58 comments off\nEOF",
   ]) {
-    expect([command, findRuleChange(command)?.chained]).toEqual([
-      command,
-      true,
-    ]);
+    const { code, stderr } = callsComments(project, "prompt-build", "off", {
+      tool_input: { command },
+    });
+    expect([command, code, stderr]).toEqual([command, 0, ""]);
   }
-  for (const command of [
-    'b58 start tidy --title "remove comments all at once"',
-    'git commit -m "show comments new to old" && b58 report',
-    "git add src/comments all.ts && timeout 60 b58 report",
-    "cat core/engine/comments.ts | head; timeout 60 b58 status",
-    "npm run comments new",
-  ]) {
-    expect([command, findRuleChange(command)]).toEqual([command, null]);
+});
+
+test("쓰지 않은 확인 기록은 새 글이 입력되면 지운다", () => {
+  userTypes(project, "prompt-1", "새 주석만 금지해 줘");
+  callsComments(project, "prompt-1", "new");
+  userTypes(
+    project,
+    "prompt-2",
+    "<task-notification>끝났다</task-notification>",
+  );
+
+  expect(b58(project, "comments", "new").code).toBe(2);
+  expect(readSettings().comments).toBe("off");
+});
+
+test("읽지 못하는 확인 기록은 없는 것으로 보고 지운다", () => {
+  for (const content of ["{", "[]", '{"typedAt": 1}']) {
+    write(".b58/local/comments-grant.json", content);
+    expect(b58(project, "comments", "new").json.error.code).toBe(
+      "comments-not-confirmed",
+    );
+    expect(existsSync(join(project, ".b58/local/comments-grant.json"))).toBe(
+      false,
+    );
   }
 });
 
@@ -380,7 +496,7 @@ test("사람이 입력하지 않은 턴에서는 규칙을 바꾸지 못하고, 
 });
 
 test("AC1.2.5 없는 값이면 저장하지 않고 쓸 수 있는 값을 알려 준다", () => {
-  b58(project, "comments", "new");
+  userChoosesComments(project, "new");
 
   for (const args of [["none"], []]) {
     const { code, json } = b58(project, "comments", ...args);
@@ -397,7 +513,7 @@ test("설정 파일이 링크이거나 값이 틀리면 오류를 낸다", () =>
   rmSync(join(project, ".b58", "config.json"));
   symlinkSync(target, join(project, ".b58", "config.json"));
 
-  expect(b58(project, "comments", "new").json.error.code).toBe(
+  expect(userChoosesComments(project, "new").json.error.code).toBe(
     "config-unsafe-path",
   );
   expect(readFileSync(target, "utf8")).toBe("{}");
@@ -539,11 +655,11 @@ test("AC1.4.2 이미 있는 주석도이면 바꾸지 않은 파일에 남은 �
 test("이미 있는 주석도를 고르면 이미 있는 주석의 수를 바로 알려 준다", () => {
   writeProduct({ "src/login.ts": COMMENTED });
 
-  const { json } = b58(project, "comments", "all");
+  const { json } = userChoosesComments(project, "all");
 
   expect(json.existing).toEqual({ comments: 2, files: 1 });
   expect(json.next).toContain("파일 1개에 2개");
-  expect(b58(project, "comments", "new").json.existing).toBeNull();
+  expect(userChoosesComments(project, "new").json.existing).toBeNull();
 });
 
 test("AC1.4.3 끔이면 주석을 더한 작업도 통과한다", () => {
@@ -566,7 +682,7 @@ test("AC1.5.1 규칙을 켜면 제품 코드가 있던 프로젝트의 개발 �
   expect(comments.choice).toBe("new");
   expect(comments.question).toBeNull();
   expect(comments.rule).toContain("주석을 새로 쓰지 않는다");
-  b58(project, "comments", "all");
+  userChoosesComments(project, "all");
   expect(b58(project, "next").json.comments.rule).toContain(
     "이미 있는 주석도 모두 지운다",
   );

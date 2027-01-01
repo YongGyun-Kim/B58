@@ -43,12 +43,13 @@
 - readme-improve AC1.5.1: 한국어 README의 마지막 `##` 절이 "라이선스"이고 MIT와 `LICENSE` 링크가 있다
 - readme-improve AC1.5.2: 두 README, `LICENSE`, `package.json`의 라이선스가 모두 MIT다
 - retry-limit AC1.6.4: "Claude Code 연결부" 절에 판단을 받는 조건, 멈추는 조건, 이어서 하는 방법이 있고 "대시보드" 절에 "답 대기"가 나타나고 사라지는 조건이 있다
-- no-comments-option AC1.6.1: "주석 규칙" 절에 적힌 명령을 그대로 실행하면 절에 적힌 값으로 저장된다
 - no-comments-option AC1.6.2: "주석 규칙" 절에 도구 주석의 목록과 엔진이 찾지 못하는 주석이 있다
 - no-comments-option AC1.6.3: 두 README의 명령 표에 같은 명령 12개가 같은 순서로 있고, 검사 12개와 명령 12개라는 수가 같다
+- comment-rule-confirm FR9: "주석 규칙" 절에 적힌 바꾸는 방법과 한계를 그대로 실행하면 적힌 결과가 나오고, 터미널에서 `b58 comments`를 직접 실행하라는 문장이 없다
 
 ## 바꾼 작업
 
 - readme-improve
 - retry-limit
 - no-comments-option
+- comment-rule-confirm
