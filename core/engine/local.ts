@@ -50,6 +50,10 @@ function grantFile(root: string, work: string): string {
   return join(localDir(root), "grants", `${work}.json`);
 }
 
+function commentsGrantFile(root: string): string {
+  return join(localDir(root), "comments-grant.json");
+}
+
 function isPromptRecord(value: unknown): value is PromptRecord {
   return (
     isRecord(value) &&
@@ -161,4 +165,31 @@ export function takeGrant(root: string, work: string): Grant | null {
     return null;
   }
   return { work, request, session, prompt, origin, at };
+}
+
+export function writeCommentsGrant(root: string, typedAt: string): void {
+  ensureLocalDir(root);
+  writeFileSync(
+    commentsGrantFile(root),
+    `${JSON.stringify({ typedAt }, null, 2)}\n`,
+  );
+}
+
+export function clearCommentsGrant(root: string): void {
+  rmSync(commentsGrantFile(root), { force: true });
+}
+
+export function takeCommentsGrant(root: string): string | null {
+  const file = commentsGrantFile(root);
+  if (!existsSync(file)) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    data = null;
+  }
+  clearCommentsGrant(root);
+  return isRecord(data) && typeof data.typedAt === "string"
+    ? data.typedAt
+    : null;
 }

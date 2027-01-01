@@ -12,7 +12,8 @@ import { describeConventions, SKIPPED_DIRS } from "./conventions.ts";
 import { EngineError } from "./errors.ts";
 import { fileAt, listFiles } from "./git.ts";
 import { LOADERS, SHEBANG, type Loader } from "./imports.ts";
-import { RECORD_DIR, type WorkState } from "./record.ts";
+import { takeCommentsGrant } from "./local.ts";
+import { listOpenWorks, RECORD_DIR, type WorkState } from "./record.ts";
 
 export const COMMENT_RULES = ["off", "new", "all"] as const;
 
@@ -343,8 +344,22 @@ export function writeCommentRule(root: string, rule: CommentRule): void {
   );
 }
 
+export function isTypedAfterReports(root: string, typedAt: string): boolean {
+  return listOpenWorks(root).every(
+    ({ state }) => (state.lastReport?.at ?? state.startedAt) < typedAt,
+  );
+}
+
 export function setCommentRule(root: string, value: string | undefined) {
   const rule = parseCommentRule(value);
+  const typedAt = takeCommentsGrant(root);
+  if (typedAt === null || !isTypedAfterReports(root, typedAt)) {
+    throw new EngineError(
+      "comments-not-confirmed",
+      "주석 규칙을 바꾸지 않았다. 사용자가 마지막 b58 report 뒤에 직접 입력했다는 기록이 없다. 이 기록은 Claude Code의 훅이 b58 comments 호출을 확인할 때 만든다.",
+      `주석 검사가 실패했으면 규칙을 바꾸지 않고 주석을 지운다. 규칙을 바꿔야 하면 메인 세션이 사용자에게 묻고 멈춘다. 사용자가 이미 답한 턴이면 앞이나 사이에 다른 낱말을 붙이지 않고 b58 comments ${rule}만 다시 실행한다. 터미널에서 직접 실행했으면 Claude Code에 주석 규칙을 바꾸라고 말한다.`,
+    );
+  }
   const known = readConfig(root)?.comments;
   const previous = isCommentRule(known) ? known : null;
   writeCommentRule(root, rule);
